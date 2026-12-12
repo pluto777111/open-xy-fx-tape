@@ -1,0 +1,2461 @@
+From 94b54785274528897af1f066545d43050c4dd196 Mon Sep 17 00:00:00 2001
+From: pluto777111 <pluto777111@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:12:05 +1100
+Subject: [PATCH] Add fx+tape: the Tape and Punch-in keyboard split (OS 1.2.1)
+
+An extension declaring "keyboard_split": true installs a 24-key map
+through opxy/split_keyboard.hpp: Punch-in FX on one half, Tape on the
+other, 12 layouts picked on the device, per-key Tape locks, a Shift
+latch, and MIDI in on the Tape channel. The Tape page shows an fx+tape
+header with a layout grid and the pick steps.
+
+- profile: three MIDI-in note hooks (8d57d012, 8d57d6c8, 8d57d73e),
+  reviewed profile digest updated
+- extension_stock.cpp: routes keys, notes and Shift through the split
+- screen_order: draws the header only when an extension declares it
+- packages split_header.svg and split_pick.svg with that extension
+- stock.hpp: store_word helper
+- docs/extensions.md, host fixtures and tests
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ builder/core.mjs                              |   2 +-
+ docs/extensions.md                            |  58 ++
+ profiles/opxy-1.2.1.json                      |  39 +
+ sdk/include/opxy/split_keyboard.hpp           |  49 +
+ sdk/platform/opxy-1.2.1/extension_stock.cpp   |  70 +-
+ sdk/platform/opxy-1.2.1/split_header.svg      |  35 +
+ .../opxy-1.2.1/split_keyboard_stock.hpp       | 974 ++++++++++++++++++
+ sdk/platform/opxy-1.2.1/split_pick.svg        |  90 ++
+ sdk/platform/opxy-1.2.1/stock.hpp             |   1 +
+ sdk/platform/split_keyboard_router.hpp        | 171 +++
+ tests/fixtures/extension_stock.cpp            |   2 +
+ tests/fixtures/split_keyboard.cpp             | 147 +++
+ tests/fixtures/split_keyboard_stock.cpp       | 486 +++++++++
+ tests/test_split_keyboard.py                  |  26 +
+ tooling/adapters.py                           |   8 +-
+ tooling/extensions.py                         |  10 +-
+ tooling/native.py                             |  10 +-
+ 17 files changed, 2170 insertions(+), 8 deletions(-)
+ create mode 100644 sdk/include/opxy/split_keyboard.hpp
+ create mode 100644 sdk/platform/opxy-1.2.1/split_header.svg
+ create mode 100644 sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp
+ create mode 100644 sdk/platform/opxy-1.2.1/split_pick.svg
+ create mode 100644 sdk/platform/split_keyboard_router.hpp
+ create mode 100644 tests/fixtures/split_keyboard.cpp
+ create mode 100644 tests/fixtures/split_keyboard_stock.cpp
+ create mode 100644 tests/test_split_keyboard.py
+
+diff --git a/builder/core.mjs b/builder/core.mjs
+index 1d3b263d..53848fa4 100644
+--- a/builder/core.mjs
++++ b/builder/core.mjs
+@@ -11,7 +11,7 @@ export const selectArtwork = Graphics.selectArtwork;
+ // The init preset's authored settings, shared with tooling.adapters.default_preset
+ // (write_builder inlines this same file's content for the offline export).
+ import DEFAULT_PRESET_TEMPLATE from '../tooling/default_preset.json' with { type: 'json' };
+-export const PROFILE_SHA256 = '012ed74bedd6291aaa394bc73ecd768ab05fafc92263b2aea4a4358b21c5eb73';
++export const PROFILE_SHA256 = '1ba3ae6c2d2ff14634eb0ed6fbfda2b49159e96ecf5a5ea0c71a9f3af514fc2b';
+ export function requireThat(ok, message) { if (!ok) throw new Error(message); }
+ const check = requireThat;
+ const utf8 = new TextEncoder();
+diff --git a/docs/extensions.md b/docs/extensions.md
+index 3954ea7a..701318bb 100644
+--- a/docs/extensions.md
++++ b/docs/extensions.md
+@@ -471,6 +471,64 @@ extension per build owns it. Beside a master processor, one handler runs both
+ on the master bus's sites (`master_bus.cpp`): the master processor's stage, then
+ the studio's player.
+ 
++## Tape and Punch-in keyboard split ("fx+tape")
++
++The experimental OS 1.2.1 adapter accepts one extension's keyboard map through
++`opxy/split_keyboard.hpp`. Declare `"keyboard_split": true` in the extension's
++`extension.json` (it requires `extension.cpp`), then register a static owner and
++a `Configuration` from the extension's context callback. The declaration puts
++the mode's header into the compositor and packages its artwork
++(`content/display/split_header.svg`, `split_pick.svg`). Each of the 24 keyboard
++positions maps to a stock Punch-in FX (pitches 101..124, the Punch-in page's
++keys left to right) or a Tape pitch (Tape works in 24-pitch blocks, one per
++octave of tape pitch; 69 is the first 16th at normal pitch). The installed mode
++starts off.
++
++On the Tape page, Shift and plus turns the mode on or off. It stays on across
++pages, tracks, Stop and project changes; leaving the Tape track, Stop, recording
++or a new project only ends the notes it holds. The octave keys move the Tape
++positions by one block (an octave of tape pitch) per press and leave the
++Punch-in positions where they are.
++
++Screen: under stock's waveform and keyboard strip the Tape page reads
++"fx+tape", with a small 2x6 grid below showing which of the 12 layouts is
++chosen. While Shift is held a faint line runs down the middle, in line with the
++tape icon, with minus and plus at fixed places either side and what each does
++centred between its sign and the line: minus "pick fx" (or "done"), plus "off";
++holding a Tape key, only minus "clear". On Tape's other pages the same text sits
++smaller in the bottom-left corner. Holding a Tape key, a tap of Shift latches
++stock's Shift layer until the last Tape key is let go.
++
++Pick mode (Shift and minus with the mode on): the screen shows "fx key" or
++"layout" over two one-octave drawings (F to E, as the split starts on F) that
++pulse in turn. Press a Punch-in key, then the key whose FX it should play (key n
++is Punch-in FX n; "key N: choose fx" while the keys pulse), or press a Tape key
++to choose layout 1-12. A choice is confirmed on screen for two seconds. The 12
++layouts and the chosen one are kept in `/fat32/projects/.tape-punch-split.oxy`.
++
++Tape locks: while the mode is on, a Tape knob turned (or the Tape track's FX
++I or FX II send changed) while a Tape key is held is locked to that key in the
++current layout. The Tape track's live words 0-3 (multiplier, speed, keyboard
++number, mix) and 22-23 (the sends) can be locked. A press sets the key's locked
++words through stock's live setter (`8d5acea8`) and every other word to the
++value it had before the first held Tape key; the last release restores those
++values, a word a knob changed during the hold through stock's edit setter
++(`8d5acf28`) as the knob set it, except while recording. A project change drops
++the held state without writing. Holding a Tape key, Shift and minus clears its
++locks. Locks are kept per layout in `/fat32/projects/.tape-punch-locks.oxy`.
++
++MIDI in follows the mode on any page: notes 53-76 on the Tape track's channel
++are the 24 keys at octave 0 (53-64 Punch-in, 65-76 Tape, which the Tape octave
++moves); other notes, and every note while recording, reach stock unchanged.
++MIDI notes and keys keep separate held states. The SDK takes MIDI in's note
++start and end at three call sites (`8d57d012`, `8d57d6c8`, `8d57d73e`), which
++feed `input_activity` and otherwise pass every note to stock unchanged.
++
++Each press retains its destination through release, even across an octave
++change. Multiple keys assigned to one destination share its held state.
++Synthetic previews bypass the split. Routed notes use stock's non-recording
++note calls.
++
+ ## Change the SDK for an extension
+ 
+ Reuse first: read the events table. Most needs are a subscriber that filters an
+diff --git a/profiles/opxy-1.2.1.json b/profiles/opxy-1.2.1.json
+index 8bced72a..153cf454 100644
+--- a/profiles/opxy-1.2.1.json
++++ b/profiles/opxy-1.2.1.json
+@@ -2350,6 +2350,45 @@
+         "selected_note_off"
+       ]
+     },
++    {
++      "kind": "hook",
++      "address": "0x8d57d012",
++      "file_offset": "0x1b426e",
++      "length": 4,
++      "before": "00e393c3",
++      "symbol": "sdk_extensions_midi_note_on",
++      "call": true,
++      "service": "extensions",
++      "events": [
++        "input_activity"
++      ]
++    },
++    {
++      "kind": "hook",
++      "address": "0x8d57d6c8",
++      "file_offset": "0x1b4924",
++      "length": 4,
++      "before": "00e338c0",
++      "symbol": "sdk_extensions_midi_note_on",
++      "call": true,
++      "service": "extensions",
++      "events": [
++        "input_activity"
++      ]
++    },
++    {
++      "kind": "hook",
++      "address": "0x8d57d73e",
++      "file_offset": "0x1b499a",
++      "length": 4,
++      "before": "00e371be",
++      "symbol": "sdk_extensions_midi_note_off",
++      "call": true,
++      "service": "extensions",
++      "events": [
++        "input_activity"
++      ]
++    },
+     {
+       "kind": "hook",
+       "address": "0x8d59819c",
+diff --git a/sdk/include/opxy/split_keyboard.hpp b/sdk/include/opxy/split_keyboard.hpp
+new file mode 100644
+index 00000000..139b4e86
+--- /dev/null
++++ b/sdk/include/opxy/split_keyboard.hpp
+@@ -0,0 +1,49 @@
++#pragma once
++#include <opxy/types.hpp>
++
++namespace opxy { namespace split_keyboard {
++
++constexpr u32 key_count = 24;
++constexpr u32 punch_track = 9;
++constexpr u32 tape_track = 13;
++
++struct Binding {
++    u8 track;
++    u8 pitch;
++};
++
++struct Configuration {
++    // Stock normalized pitches used by the Tape page. Check on hardware
++    // before treating this value as a physical-key identity.
++    u8 first_input_pitch;
++    Binding keys[key_count];
++};
++
++// Register one extension's map. Returns false for a second owner or an invalid
++// map. Calling again from the same owner safely releases the previous map.
++// The owner is a static object with firmware lifetime.
++bool install(const void* owner, const Configuration& configuration);
++
++// The initial performance map uses twelve percussion Punch-in FX and twelve
++// Tape positions. A key's destination can be selected independently of its
++// position. Stock's Punch-in FX keys play pitches 101..124 on the Punch-in
++// track, left to right (read from the device); the first twelve are its
++// percussion FX. Stock's Tape works in blocks of 24 pitches, one block per
++// octave of tape pitch (found on the device: pitch 45 played the first 16th an
++// octave down and 57 a point 12 16ths in), so 69 is the first 16th at normal
++// pitch. The octave keys move the Tape half by a block (one octave of tape
++// pitch), as stock's own octave does, and leave the Punch-in half as it is.
++constexpr u32 punch_first_pitch = 101;
++constexpr u32 punch_fx_count = 24;
++constexpr u32 tape_first_pitch = 69;
++inline Configuration default_configuration() {
++    Configuration c = {};
++    c.first_input_pitch = 53;
++    for (u32 i = 0; i < 12; ++i) {
++        c.keys[i] = {static_cast<u8>(punch_track), static_cast<u8>(punch_first_pitch + i)};
++        c.keys[12 + i] = {static_cast<u8>(tape_track), static_cast<u8>(tape_first_pitch + i)};
++    }
++    return c;
++}
++
++}}
+diff --git a/sdk/platform/opxy-1.2.1/extension_stock.cpp b/sdk/platform/opxy-1.2.1/extension_stock.cpp
+index 507fcab7..28a3f7f7 100644
+--- a/sdk/platform/opxy-1.2.1/extension_stock.cpp
++++ b/sdk/platform/opxy-1.2.1/extension_stock.cpp
+@@ -21,6 +21,11 @@ void sdk_extensions_live_note_on(opxy::u32, opxy::u32, opxy::u32, opxy::u32, opx
+     __asm__("sdk_extensions_live_note_on");
+ void sdk_extensions_live_note_off(opxy::u32, opxy::u32, opxy::u32, opxy::u32, opxy::u32,
+     const void*) __asm__("sdk_extensions_live_note_off");
++void sdk_extensions_midi_note_on(opxy::u32, opxy::u32, opxy::u32, opxy::u32, opxy::u32,
++    opxy::u32, opxy::u32, opxy::u32, opxy::u32, opxy::u32, opxy::u32, const void*)
++    __asm__("sdk_extensions_midi_note_on");
++void sdk_extensions_midi_note_off(opxy::u32, opxy::u32, opxy::u32, opxy::u32, opxy::u32,
++    const void*) __asm__("sdk_extensions_midi_note_off");
+ }
+ 
+ namespace opxy { namespace platform {
+@@ -141,10 +146,15 @@ void extension_notify(const char* text) {
+ }
+ }}
+ 
++#include "split_keyboard_stock.hpp"
++
+ using namespace opxy;
+ using namespace opxy::platform;
+ 
++void split_shift_unlatch();
+ void sdk_extensions_controller_update(u32 controller, u32 elapsed) {
++    split_sync();
++    split_shift_unlatch();
+     extensions_sync();
+     stock<void(u32, u32)>(0x8d5986b8)(controller, elapsed);
+ #ifdef OPXY_PLAIN_EXTENSIONS
+@@ -159,6 +169,8 @@ void sdk_extensions_recorder_tick(u32 state, u32 delta) {
+     stock<void(u32, u32)>(0x8d590b0a)(state, delta);
+ }
+ void sdk_extensions_stop(u32 controller) {
++    // Stop ends the split's held notes; the split itself stays latched.
++    split_release_all();
+     stock<void(u32)>(0x8d591964)(controller);
+     // Observe Stop even when an external Stop/Start pair arrives in one update.
+     // Both stock playing flags are already clear at this call site.
+@@ -169,6 +181,8 @@ void sdk_extensions_live_note_on(u32 controller, u32 track, u32 note, u32 a3, u3
+                         const void* event) {
+     if (sdk_control_activity) sdk_control_activity(track, note, velocity, true);
+     extensions_input_activity(track, note, velocity, true);
++    split_observe(track, note, a3, a4, a6, a7, flags, event);
++    if (split_press(track, note, velocity, event)) return;
+     const LiveInput previous = live_input;
+     live_input = {track, note, velocity, flags, true};
+     stock<void(u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,const void*)>(0x8d595738)
+@@ -186,9 +200,27 @@ void sdk_extensions_note_accepted(u32 track, u32 note) {
+ void sdk_extensions_live_note_off(u32 controller, u32 track, u32 note, u32 a3, u32 flags,
+                          const void* event) {
+     if (sdk_control_activity) sdk_control_activity(track, note, 0, false);
++    if (split_release(note, event)) return;
+     extensions_selected_note_off(track, note);
+     stock<void(u32,u32,u32,u32,u32,const void*)>(0x8d595420)(controller,track,note,a3,flags,event);
+ }
++// MIDI in's note start and end (8d57d012, 8d57d6c8; 8d57d73e) pass stock's
++// arguments as the keyboard's do. The Tape keyboard split takes the Tape
++// track's notes while it is on; everything else reaches stock unchanged.
++void sdk_extensions_midi_note_on(u32 controller, u32 track, u32 note, u32 a3, u32 a4,
++                        u32 velocity, u32 a6, u32 a7, u32 low, u32 high, u32 flags,
++                        const void* event) {
++    extensions_input_activity(track, note, velocity, true);
++    if (split_midi_press(track, note, velocity)) return;
++    stock<void(u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,const void*)>(0x8d595738)
++        (controller,track,note,a3,a4,velocity,a6,a7,low,high,flags,event);
++}
++void sdk_extensions_midi_note_off(u32 controller, u32 track, u32 note, u32 a3, u32 flags,
++                         const void* event) {
++    extensions_input_activity(track, note, 0, false);
++    if (split_midi_release(note)) return;
++    stock<void(u32,u32,u32,u32,u32,const void*)>(0x8d595420)(controller,track,note,a3,flags,event);
++}
+ namespace {
+ ControlRouter control_router;
+ void forward_control(const u32* event) {
+@@ -217,10 +249,46 @@ bool normal_controls() {
+     }
+ }
+ }
+-void sdk_extensions_key(const u32* event) {
++namespace {
++void route_key(const u32* event) {
+     const ControlRouter::Host host = {extensions_modifier, extensions_chord, forward_control, claimed_control};
+     control_router.route(event, byte(kInputEnabled) != 0, unmodified(event[0]), normal_controls(), host);
+ }
++// Shift latch: holding a Tape key, a tap of Shift keeps stock's Shift layer up
++// until the last Tape key is let go, so its knobs (the FX sends) need no
++// second hand on Shift. Shift's release is kept from stock and the router
++// meanwhile, and sent through both once no Tape key is held. Shift is the
++// key whose press turns stock's Shift state on (55 on the 1.2.1 keyboard:
++// minus 53, plus 54, Shift), confirmed on every press.
++u32 shift_key = 55;
++u32 shift_release[4];
++}
++void sdk_extensions_key(const u32* event) {
++    split_sync();
++    const u32 key = event[0];
++    const bool pressed = event[1] != 0;
++    if (key == shift_key && key < 56) {
++        if (split_shift_latched) {
++            if (!pressed) for (u32 i = 0; i < 4; ++i) shift_release[i] = event[i];
++            return;
++        }
++        if (!pressed && shift_held() && split_tape_holding()) {
++            for (u32 i = 0; i < 4; ++i) shift_release[i] = event[i];
++            split_shift_latched = true;
++            return;
++        }
++    }
++    if (split_control(event)) return;
++    const bool before = shift_held();
++    route_key(event);
++    if (pressed && !before && shift_held() && key < 56) shift_key = key;
++}
++// Called from the main loop: the latched Shift goes once no Tape key is held.
++void split_shift_unlatch() {
++    if (!split_shift_latched || split_tape_holding()) return;
++    split_shift_latched = false;
++    route_key(shift_release);
++}
+ u32 sdk_extensions_key_queue(const u32* event) {
+     sdk_extensions_key(event);
+     // The authenticated span includes stock's following R0 = queue address.
+diff --git a/sdk/platform/opxy-1.2.1/split_header.svg b/sdk/platform/opxy-1.2.1/split_header.svg
+new file mode 100644
+index 00000000..9661c4ce
+--- /dev/null
++++ b/sdk/platform/opxy-1.2.1/split_header.svg
+@@ -0,0 +1,35 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="480" height="222" viewBox="0 0 480 222">
++  <text id="split_title" transform="matrix(0.4492 0 0 0.4492 222 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6">fx+tape</text>
++  <text id="split_minus" transform="matrix(0.4492 0 0 0.4492 156 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
++  <text id="split_plus" transform="matrix(0.4492 0 0 0.4492 302 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
++  <text id="split_line" transform="matrix(0.4492 0 0 0.4492 239 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#5A5A5A"> </text>
++  <text id="split_minus_sign" transform="matrix(0.4492 0 0 0.4492 98 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
++  <text id="split_plus_sign" transform="matrix(0.4492 0 0 0.4492 377 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
++  <text id="split_pick_fx" transform="matrix(0.4492 0 0 0.4492 107 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
++  <text id="split_pick_or" transform="matrix(0.4492 0 0 0.4492 236 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#8C8C8C"> </text>
++  <text id="split_pick_layout" transform="matrix(0.4492 0 0 0.4492 347 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
++  <rect id="s0" x="225.5" y="202" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l0" x="225.5" y="202" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s1" x="230.5" y="202" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l1" x="230.5" y="202" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s2" x="235.5" y="202" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l2" x="235.5" y="202" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s3" x="240.5" y="202" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l3" x="240.5" y="202" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s4" x="245.5" y="202" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l4" x="245.5" y="202" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s5" x="250.5" y="202" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l5" x="250.5" y="202" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s6" x="225.5" y="206" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l6" x="225.5" y="206" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s7" x="230.5" y="206" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l7" x="230.5" y="206" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s8" x="235.5" y="206" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l8" x="235.5" y="206" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s9" x="240.5" y="206" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l9" x="240.5" y="206" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s10" x="245.5" y="206" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l10" x="245.5" y="206" width="4" height="3" fill="#B4B4B4"/>
++  <rect id="s11" x="250.5" y="206" width="4" height="3" fill="#3C3C3C"/>
++  <rect id="l11" x="250.5" y="206" width="4" height="3" fill="#B4B4B4"/>
++</svg>
+diff --git a/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp b/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp
+new file mode 100644
+index 00000000..d1733787
+--- /dev/null
++++ b/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp
+@@ -0,0 +1,974 @@
++#pragma once
++#include "../split_keyboard_router.hpp"
++
++// This adapter shares the SDK's authenticated keyboard and controller hooks.
++// Firmware addresses stay in the OS adapter. The extension supplies a mapping
++// through the public install function and begins with the mode disabled.
++//
++// On the Tape page: Shift + plus latches the split on or off. It stays on
++// across pages, tracks, Stop and project changes until toggled off again.
++// With it on, Shift + minus opens pick mode: press a Punch-in key, then press
++// the key whose Punch-in FX it should play (the 24 keys are the 24 FX, in the
++// Punch-in page's order); or press a Tape key to choose layout 1-12. Shift +
++// minus again closes pick mode. Every layout's picks and the chosen layout
++// are kept in a file on the device, so the last layout comes back after
++// power-off.
++//
++// Tape locks: hold a Tape key and turn a Tape knob (or change its FX sends)
++// to lock that value to the key in the current layout; the key then always
++// plays with it, and every other value plays as the knobs are set. Holding a
++// Tape key, Shift + minus clears its locks.
++namespace opxy { namespace platform {
++namespace {
++using split_keyboard::Binding;
++split_keyboard::Router split_router;
++constexpr u32 split_source = 1;
++// While true, every key the split sees shows a short popup naming what
++// happened. Off now that the device test passed.
++constexpr bool split_diagnostics = false;
++constexpr u32 split_no_pick = 0xff;
++u32 split_project, split_generation;
++u32 split_held_control = 0;      // plus or minus while its Shift press is held
++// Shift latched while a Tape key is held (extension_stock.cpp keeps Shift's
++// release from stock until the last Tape key is let go): keys still play.
++bool split_shift_latched;
++bool split_picking;
++u32 split_pick_key = split_no_pick;
++// Whether the last note the split started was found sounding afterwards
++// (diagnostics: "punch silent" means stock did not keep it).
++bool split_last_started;
++// What the last end of a split note did, for the release diagnostic:
++// 0 ended, 1 not sounding, 2 project changed, 0xff no end this release.
++u32 split_last_end = 0xff;
++
++// Stock's popup; the last argument is how long it shows, binary32 seconds.
++constexpr u32 split_popup_short = 0x3f000000u, split_popup_long = 0x3fc00000u;   // 0.5 s, 1.5 s
++void split_popup(const char* text, u32 seconds = split_popup_short) {
++    stock<void(const char*,u32,u32,u32)>(0x8d549168)(text, 1, 0, seconds);
++}
++// Stock's microsecond clock (as the OTT panel's mode flash reads it).
++__UINT64_TYPE__ split_now() {
++    __UINT64_TYPE__ time = 0;
++    stock<void(__UINT64_TYPE__*)>(0x8d5be3a0)(&time);
++    return time;
++}
++// Pick mode's confirmation: the key just pressed, lit on the octave drawings
++// for 2 s (a chosen FX flashes 4 times), with what it did in the header.
++constexpr u32 split_confirm_us = 2000000;
++__UINT64_TYPE__ split_confirm_until;
++u32 split_confirm_key;
++bool split_confirm_flash;
++char split_confirm_text[24];
++void split_confirm(u32 key, bool flash, const char* text) {
++    split_confirm_key = key;
++    split_confirm_flash = flash;
++    u32 i = 0;
++    for (; text[i] && i + 1 < sizeof split_confirm_text; ++i) split_confirm_text[i] = text[i];
++    split_confirm_text[i] = 0;
++    split_confirm_until = split_now() + split_confirm_us;
++}
++bool split_confirming(__UINT64_TYPE__ now) { return now < split_confirm_until; }
++// Appends a decimal number; the buffer has room for the longest message.
++char* split_append(char* out, const char* text) { while (*text) *out++ = *text++; *out = 0; return out; }
++char* split_append(char* out, u32 value) {
++    char digits[10];
++    u32 n = 0;
++    do { digits[n++] = static_cast<char>('0' + value % 10); value /= 10; } while (value && n < 10);
++    while (n) *out++ = digits[--n];
++    *out = 0;
++    return out;
++}
++
++void split_tape_pressed(u32 pitch);
++void split_tape_released(u32 pitch);
++void split_tape_forget();
++void split_load_locks();
++
++struct SplitHost {
++    static bool sounding(Binding b) {
++        const u32 count = word(kController + 0x3048);
++        if (count > 50) return false;
++        for (u32 i = 0; i < count; ++i) {
++            const u32 record = kController + 0x2a08 + i * 32;
++            if (byte(record + 0xc) == b.track && byte(record + 0xd) == b.pitch &&
++                byte(record + 0x11) == split_source) return true;
++        }
++        return false;
++    }
++
++    bool start(Binding b, u32 velocity) {
++        split_last_started = false;
++        // Keep the SDK's stock note-table reserve and avoid acquiring a note
++        // already played through the same source by another input.
++        if (word(kController + 0x3048) >= 32 || sounding(b)) return false;
++        // A Tape key's locks are set before its note starts.
++        const bool tape = b.track == split_keyboard::tape_track;
++        if (tape) split_tape_pressed(b.pitch);
++        const auto now = stock<__UINT64_TYPE__(u32)>(0x8d59357c)(kController);
++        // Stock's own keys pass 0xffffffff for both of these (read on the
++        // device: "in t9 p101 a65535 65535 0 s1 f1"). The preview values 0xf0
++        // and 0 gave a fixed-length note: a Punch-in key played an instrument
++        // note, and a Tape key stopped instead of looping while held. Flags
++        // stay 0 so a routed note is never recorded.
++        stock<void(u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,u32,const void*)>(0x8d595738)(
++            kController, b.track, b.pitch, 0xffffffffu, 0xffffffffu, velocity, 0, split_source,
++            static_cast<u32>(now), static_cast<u32>(now >> 32), 0, nullptr);
++        split_last_started = sounding(b);
++        if (tape && !split_last_started) split_tape_released(b.pitch);
++        return split_last_started;
++    }
++
++    // Version 5 also skipped the note-off when the project generation word
++    // had moved since the toggle. That word moves in normal use, so notes
++    // stayed held in stock's table and the next press of that key was
++    // refused (heard as a missed Punch-in hit). A replaced project is caught
++    // here: stock clears its table then, so its new notes are left alone.
++    void end(Binding b) {
++        const bool tape = b.track == split_keyboard::tape_track;
++        if (word(kProject) != split_project) { if (tape) split_tape_forget(); split_last_end = 2; return; }
++        if (tape) split_tape_released(b.pitch);
++        if (!sounding(b)) { split_last_end = 1; return; }
++        split_last_end = 0;
++        stock<void(u32,u32,u32,u32,u32,const void*)>(0x8d595420)(
++            kController, b.track, b.pitch, split_source, 0, nullptr);
++    }
++};
++SplitHost split_host;
++
++// Stock's effective keyboard octave for Tape (8d58f65c, which handles track
++// 13 itself: Tape steps two octaves per octave press). The Tape keyboard's
++// lowest key plays 53 + 12 * this. Bounded so a bad read never moves the map
++// far out of range.
++i32 split_tape_octave() {
++    const i32 octave = stock<i32(u32)>(0x8d58f65c)(split_keyboard::tape_track);
++    return octave < -10 || octave > 10 ? 0 : octave;
++}
++
++// The key's place on the split, 0..23, whatever the octave; key_count outside.
++u32 split_position(u32 pitch) {
++    const i32 position = static_cast<i32>(pitch) - static_cast<i32>(split_router.first_pitch()) -
++                         12 * split_tape_octave();
++    return position < 0 || position >= static_cast<i32>(split_keyboard::key_count)
++        ? split_keyboard::key_count : static_cast<u32>(position);
++}
++
++// Each octave press moves the Tape half by one 24-pitch block, one octave of
++// tape pitch, as stock's own keyboard does; the Punch-in half does not move.
++i32 split_tape_offset() { return 12 * split_tape_octave(); }
++
++// Layouts: 12 sets of Punch-in FX for the split's Punch-in keys, and which set
++// is in use, in one small file in the projects folder (stock lists only .xy
++// files there; the SDK's project companions are .oxy files beside them).
++constexpr u32 split_layout_count = 12;
++constexpr u32 split_layout_keys = 12;
++const char split_layout_path[] = "/fat32/projects/.tape-punch-split.oxy";
++const u8 split_layout_magic[4] = {'T', 'P', 'S', '1'};
++struct SplitLayouts {
++    u8 magic[4];
++    u8 current, count, keys, check;
++    u8 fx[split_layout_count][split_layout_keys];   // stock Punch-in pitches
++};
++static_assert(sizeof(SplitLayouts) == 8 + split_layout_count * split_layout_keys, "Layout file record");
++SplitLayouts split_layouts;
++bool split_layouts_loaded, split_layouts_dirty;
++
++typedef void SplitFile;
++// newlib, as stock's project reader and writer call it (project_files.hpp).
++SplitFile* split_file_open(const char* path, const char* mode) {
++    return stock<SplitFile*(const char*, const char*)>(0x8fed0348)(path, mode);
++}
++u32 split_file_read(void* data, u32 size, u32 count, SplitFile* file) {
++    return stock<u32(void*, u32, u32, SplitFile*)>(0x8fed05bc)(data, size, count, file);
++}
++u32 split_file_write(const void* data, u32 size, u32 count, SplitFile* file) {
++    return stock<u32(const void*, u32, u32, SplitFile*)>(0x8fed0780)(data, size, count, file);
++}
++void split_file_close(SplitFile* file) { stock<int(SplitFile*)>(0x8fed00ae)(file); }
++
++u8 split_layout_check(const SplitLayouts& l) {
++    u32 sum = l.current + l.count + l.keys;
++    for (u32 i = 0; i < split_layout_count; ++i)
++        for (u32 k = 0; k < split_layout_keys; ++k) sum = sum * 31 + l.fx[i][k];
++    return static_cast<u8>(sum ^ (sum >> 8) ^ (sum >> 16) ^ (sum >> 24));
++}
++bool split_layouts_valid(const SplitLayouts& l) {
++    for (u32 i = 0; i < 4; ++i)
++        if (l.magic[i] != split_layout_magic[i]) return false;
++    if (l.current >= split_layout_count || l.count != split_layout_count || l.keys != split_layout_keys ||
++        l.check != split_layout_check(l)) return false;
++    for (u32 i = 0; i < split_layout_count; ++i)
++        for (u32 k = 0; k < split_layout_keys; ++k)
++            if (l.fx[i][k] < split_keyboard::punch_first_pitch ||
++                l.fx[i][k] >= split_keyboard::punch_first_pitch + split_keyboard::punch_fx_count) return false;
++    return true;
++}
++
++// The chosen layout onto the split's Punch-in keys, in order.
++void split_apply_layout() {
++    u32 k = 0;
++    for (u32 position = 0; position < split_keyboard::key_count && k < split_layout_keys; ++position) {
++        if (split_router.key(position).track != split_keyboard::punch_track) continue;
++        split_router.assign(position, {static_cast<u8>(split_keyboard::punch_track),
++                                       split_layouts.fx[split_layouts.current][k++]});
++    }
++}
++
++// Read once, the first time the split is switched on (the file system is
++// mounted by then). A missing or damaged file gives FX 1-12 in every layout.
++void split_load_layouts() {
++    if (split_layouts_loaded) return;
++    split_layouts_loaded = true;
++    SplitLayouts read = {};
++    bool ok = false;
++    if (SplitFile* file = split_file_open(split_layout_path, "rb")) {
++        ok = split_file_read(&read, sizeof read, 1, file) == 1 && split_layouts_valid(read);
++        split_file_close(file);
++    }
++    if (ok) split_layouts = read;
++    else {
++        for (u32 i = 0; i < 4; ++i) split_layouts.magic[i] = split_layout_magic[i];
++        split_layouts.current = 0;
++        split_layouts.count = split_layout_count;
++        split_layouts.keys = split_layout_keys;
++        for (u32 i = 0; i < split_layout_count; ++i)
++            for (u32 k = 0; k < split_layout_keys; ++k)
++                split_layouts.fx[i][k] = static_cast<u8>(split_keyboard::punch_first_pitch + k);
++    }
++    split_apply_layout();
++    split_load_locks();
++}
++
++// Written only after a change, when pick mode closes or the layout changes.
++void split_save_layouts() {
++    if (!split_layouts_dirty) return;
++    split_layouts_dirty = false;
++    split_layouts.check = split_layout_check(split_layouts);
++    if (SplitFile* file = split_file_open(split_layout_path, "wb")) {
++        split_file_write(&split_layouts, sizeof split_layouts, 1, file);
++        split_file_close(file);
++    }
++}
++
++// Tape locks. The Tape track's live words (stock's table at project + 0x4080,
++// 58 words a track) that the Tape page and the mixer's sends set: 0 the
++// multiplier, 1 the speed, 2 the keyboard number, 3 the mix, 22 and 23 the FX
++// I and FX II sends (each read on the device). The audio side reads them
++// every block, so a value set at a key's press plays from that press.
++constexpr u32 split_lock_words = 6;
++const u8 split_lock_word[split_lock_words] = {0, 1, 2, 3, 22, 23};
++const char* const split_lock_name[split_lock_words] = {"x", "speed", "keys", "mix", "fx I", "fx II"};
++constexpr u32 split_gui_parameters = 0x86bd027cu;
++constexpr u32 split_no_key = 0xff;
++const char split_lock_path[] = "/fat32/projects/.tape-punch-locks.oxy";
++const u8 split_lock_magic[4] = {'T', 'P', 'L', '1'};
++struct SplitLocks {
++    u8 magic[4];
++    u8 count, keys, words, check;
++    u8 mask[split_layout_count][split_layout_keys];           // bit i: word i locked
++    u32 value[split_layout_count][split_layout_keys][split_lock_words];
++};
++static_assert(sizeof(SplitLocks) == 8 + 144 + 144 * split_lock_words * 4, "Lock file record");
++SplitLocks split_locks;
++bool split_locks_dirty;
++
++u32 split_tape_address(u32 i) {
++    return split_gui_parameters + 0x4080u + (split_keyboard::tape_track * 58u + split_lock_word[i]) * 4u;
++}
++u32 split_tape_value(u32 i) { return word(split_tape_address(i)); }
++// Stock's live setter writes the value and sends it to the audio side; its
++// edit setter is the one a knob turn uses (for words 8 and up it also sets
++// the project's saved value, and while recording it records a step lock).
++// Stock never stores a negative value in these words, and neither do we.
++// The Tape page shows the stored word of the track's current pattern
++// (8d587708 + 0x3864, which stock's editor reads and steps), so that is set
++// too: the page shows a held key's locked values, and the knobs' own again
++// after the release.
++u32 split_tape_stored_address(u32 i) {
++    const u32 track_data = stock<u32(u32)>(0x8d587708)(split_keyboard::tape_track);
++    return track_data ? track_data + 0x3864u + split_lock_word[i] * 4u : 0;
++}
++void split_tape_set(u32 i, u32 value, u32 stored, bool edit) {
++    if (static_cast<opxy::i32>(value) < 0) return;
++    stock<void(u32, u32, u32, u32)>(edit ? 0x8d5acf28 : 0x8d5acea8)(
++        split_gui_parameters, split_keyboard::tape_track, split_lock_word[i], value);
++    if (const u32 at = split_tape_stored_address(i)) store_word(at, stored);
++}
++
++u8 split_lock_check(const SplitLocks& l) {
++    u32 sum = l.count + l.keys + l.words;
++    for (u32 n = 0; n < split_layout_count; ++n)
++        for (u32 k = 0; k < split_layout_keys; ++k) {
++            sum = sum * 31 + l.mask[n][k];
++            for (u32 i = 0; i < split_lock_words; ++i) sum = sum * 31 + l.value[n][k][i];
++        }
++    return static_cast<u8>(sum ^ (sum >> 8) ^ (sum >> 16) ^ (sum >> 24));
++}
++bool split_locks_valid(const SplitLocks& l) {
++    for (u32 i = 0; i < 4; ++i)
++        if (l.magic[i] != split_lock_magic[i]) return false;
++    if (l.count != split_layout_count || l.keys != split_layout_keys || l.words != split_lock_words ||
++        l.check != split_lock_check(l)) return false;
++    for (u32 n = 0; n < split_layout_count; ++n)
++        for (u32 k = 0; k < split_layout_keys; ++k) {
++            if (l.mask[n][k] >> split_lock_words) return false;
++            for (u32 i = 0; i < split_lock_words; ++i)
++                if (static_cast<opxy::i32>(l.value[n][k][i]) < 0) return false;
++        }
++    return true;
++}
++void split_load_locks() {
++    SplitLocks read;
++    bool ok = false;
++    if (SplitFile* file = split_file_open(split_lock_path, "rb")) {
++        ok = split_file_read(&read, sizeof read, 1, file) == 1 && split_locks_valid(read);
++        split_file_close(file);
++    }
++    if (ok) { split_locks = read; return; }
++    for (u32 i = 0; i < 4; ++i) split_locks.magic[i] = split_lock_magic[i];
++    split_locks.count = split_layout_count;
++    split_locks.keys = split_layout_keys;
++    split_locks.words = split_lock_words;
++    for (u32 n = 0; n < split_layout_count; ++n)
++        for (u32 k = 0; k < split_layout_keys; ++k) {
++            split_locks.mask[n][k] = 0;
++            for (u32 i = 0; i < split_lock_words; ++i) split_locks.value[n][k][i] = 0;
++        }
++}
++void split_save_locks() {
++    if (!split_locks_dirty) return;
++    split_locks_dirty = false;
++    split_locks.check = split_lock_check(split_locks);
++    if (SplitFile* file = split_file_open(split_lock_path, "wb")) {
++        split_file_write(&split_locks, sizeof split_locks, 1, file);
++        split_file_close(file);
++    }
++}
++
++// Held Tape notes by pitch, in press order (0: not held). The values the
++// words had before the first held Tape key (the knobs' own settings), what
++// the split last left in each word, and which words a knob changed while a
++// key was held (restored through stock's edit setter, as the knob set them).
++u32 split_tape_order[128];
++u32 split_tape_presses;
++u32 split_tape_key = split_no_key;     // Tape key (0..11) whose locks are set
++u32 split_tape_base[split_lock_words], split_tape_left[split_lock_words];
++u32 split_tape_stored[split_lock_words];   // the stored words before the hold
++bool split_tape_turned[split_lock_words];
++bool split_tape_saved;
++// A short message for the header line: a lock taken or cleared.
++constexpr u32 split_note_show = 150;
++u32 split_note_frames;
++char split_note_text[40];
++
++u32 split_tape_key_of(u32 pitch) {
++    const opxy::i32 offset = static_cast<opxy::i32>(pitch) - static_cast<opxy::i32>(split_keyboard::tape_first_pitch);
++    return static_cast<u32>(((offset % 12) + 12) % 12);
++}
++u8& split_lock_mask(u32 key) { return split_locks.mask[split_layouts.current][key]; }
++
++void split_tape_note(u32 key, const char* what, u32 word_index) {
++    char* out = split_append(split_note_text, "key ");
++    out = split_append(out, key + 1u);
++    out = split_append(out, ": ");
++    if (word_index < split_lock_words) { out = split_append(out, split_lock_name[word_index]); out = split_append(out, " "); }
++    split_append(out, what);
++    split_note_frames = split_note_show;
++}
++
++// A value that changed since the split last set it, while a Tape key is held,
++// was set by its knob: it becomes that key's lock.
++void split_tape_capture() {
++    if (split_tape_key == split_no_key || !split_layouts_loaded) return;
++    for (u32 i = 0; i < split_lock_words; ++i) {
++        const u32 value = split_tape_value(i);
++        if (value == split_tape_left[i] || static_cast<opxy::i32>(value) < 0) continue;
++        split_lock_mask(split_tape_key) = static_cast<u8>(split_lock_mask(split_tape_key) | (1u << i));
++        split_locks.value[split_layouts.current][split_tape_key][i] = value;
++        split_tape_left[i] = value;
++        split_tape_turned[i] = true;
++        split_locks_dirty = true;
++        split_tape_note(split_tape_key, "locked", i);
++    }
++}
++
++// The key's locked words at their values, every other word at the knobs'.
++void split_tape_apply(u32 key) {
++    split_tape_key = key;
++    const u8 mask = split_layouts_loaded ? split_lock_mask(key) : 0;
++    for (u32 i = 0; i < split_lock_words; ++i) {
++        const bool locked = mask >> i & 1u;
++        const u32 value = locked ? split_locks.value[split_layouts.current][key][i] : split_tape_base[i];
++        if (split_tape_value(i) != value) split_tape_set(i, value, locked ? value : split_tape_stored[i], false);
++        split_tape_left[i] = split_tape_value(i);
++    }
++}
++
++void split_tape_pressed(u32 pitch) {
++    if (pitch >= 128) return;
++    split_tape_capture();
++    if (!split_tape_saved) {
++        for (u32 i = 0; i < split_lock_words; ++i) {
++            split_tape_base[i] = split_tape_value(i);
++            const u32 at = split_tape_stored_address(i);
++            split_tape_stored[i] = at ? word(at) : split_tape_base[i];
++            split_tape_turned[i] = false;
++        }
++        split_tape_saved = true;
++    }
++    split_tape_order[pitch] = ++split_tape_presses;
++    split_tape_apply(split_tape_key_of(pitch));
++}
++
++void split_tape_released(u32 pitch) {
++    if (pitch >= 128 || !split_tape_order[pitch]) return;
++    split_tape_capture();
++    split_tape_order[pitch] = 0;
++    u32 latest = 0, at = 128;
++    for (u32 p = 0; p < 128; ++p)
++        if (split_tape_order[p] > latest) { latest = split_tape_order[p]; at = p; }
++    if (at < 128) { split_tape_apply(split_tape_key_of(at)); return; }
++    // The last Tape key let go: the knobs' own values back, as they set them.
++    const bool recording = byte(kRecorder) || byte(kRecorder + 1);
++    for (u32 i = 0; i < split_lock_words; ++i)
++        if (split_tape_value(i) != split_tape_base[i])
++            split_tape_set(i, split_tape_base[i], split_tape_stored[i], split_tape_turned[i] && !recording);
++    split_tape_saved = false;
++    split_tape_key = split_no_key;
++    split_save_locks();
++}
++
++// A Tape key the split is playing is held (Shift latches while one is).
++bool split_tape_holding() { return split_router.active() && split_tape_key != split_no_key; }
++
++// Another project: its words are its own, so nothing is written back.
++void split_tape_forget() {
++    for (u32 p = 0; p < 128; ++p) split_tape_order[p] = 0;
++    split_tape_saved = false;
++    split_tape_key = split_no_key;
++}
++
++// Holding a Tape key, Shift + minus clears its locks (in the current layout).
++bool split_tape_clear() {
++    if (split_tape_key == split_no_key || !split_layouts_loaded) return false;
++    split_tape_capture();
++    if (split_lock_mask(split_tape_key)) {
++        split_lock_mask(split_tape_key) = 0;
++        split_locks_dirty = true;
++        split_tape_apply(split_tape_key);
++    }
++    split_tape_note(split_tape_key, "locks cleared", split_lock_words);
++    return true;
++}
++
++// MIDI in's notes use the router's second half of slots.
++constexpr u32 split_midi_slot = 128;
++
++bool split_recording() { return byte(kRecorder) || byte(kRecorder + 1); }
++bool split_project_changed() { return !word(kProject) || word(kProject) != split_project; }
++
++// Where held notes are let go (the mode itself stays on): another track
++// selected (keys only: MIDI in follows the split on any page), a different
++// project, or recording.
++bool split_away() {
++    return byte(kSelectedTrack) != split_keyboard::tape_track || split_project_changed() || split_recording();
++}
++
++// Where keys and the toggles act: the Tape page itself, with input on.
++// Popups, menus and Shift can change these for a moment, so they only gate
++// each press and the toggles; they never switch the mode off.
++bool split_context() {
++    return split_router.configured() && word(kScreen) == 1 &&
++           byte(kSelectedTrack) == split_keyboard::tape_track && byte(kInputEnabled) &&
++           word(kProject) && !byte(kRecorder) && !byte(kRecorder + 1);
++}
++
++void split_end_pick() {
++    split_picking = false;
++    split_pick_key = split_no_pick;
++    split_save_layouts();
++}
++
++// Switch the mode off (Shift + plus only).
++void split_cancel() {
++    split_end_pick();
++    split_router.cancel(split_host);
++}
++
++// Stop: end held notes, keep the mode latched.
++void split_release_all() { split_router.release_held(split_host); }
++
++// Version 7 switched the mode off on leaving the Tape track or on a project
++// change. It now stays latched: held notes end, the mode stays on, and pick
++// mode closes. A replaced project's notes are never touched (SplitHost::end).
++void split_sync() {
++    if (!split_router.active() || !split_away()) return;
++    split_end_pick();
++    if (split_router.holding()) {
++        if (split_project_changed() || split_recording()) split_router.release_held(split_host);
++        else split_router.release_held(split_host, 0, split_midi_slot);
++    }
++    if (word(kProject)) split_project = word(kProject);
++}
++
++// Pick mode's steps show in the header (sdk_split_frame), so only switching
++// the split itself gets a popup.
++void split_status() {
++    if (!split_router.active()) split_popup("tape");
++    else if (!split_picking) split_popup("fx+tape");
++}
++
++bool split_control(const u32* event) {
++    const u32 key = event[0];
++    if (key != extensions::keys::plus && key != extensions::keys::minus) return false;
++    const bool pressed = event[1] != 0;
++    // Repeats and the release of a key used as a toggle stay with the split.
++    if (split_held_control == key) {
++        if (!pressed) split_held_control = 0;
++        return true;
++    }
++    if (!pressed || !shift_held() || !split_context()) return false;
++    if (key == extensions::keys::minus) {
++        if (!split_router.active()) return false;
++        split_held_control = key;
++        if (!split_picking && split_tape_clear()) return true;
++        if (split_picking) split_end_pick();
++        else split_picking = true;
++        split_pick_key = split_no_pick;
++        split_status();
++        return true;
++    }
++    split_held_control = key;
++    // Holding a Tape key, Shift is for its locks: plus does nothing.
++    if (split_tape_holding()) return true;
++    split_project = word(kProject);
++    split_generation = word(0x840a0538);
++    if (split_router.active()) split_cancel();
++    else {
++        split_load_layouts();
++        split_router.toggle(split_host);
++    }
++    split_status();
++    return true;
++}
++
++// Pick mode: the first press chooses a Punch-in key of the split, the second
++// chooses its FX by position (FX n is the Punch-in page's key n). Both play
++// what they choose until released.
++bool split_pick(u32 pitch, u32 velocity) {
++    const u32 position = split_position(pitch);
++    if (position >= split_keyboard::key_count) return false;
++    char text[32];
++    if (split_pick_key == split_no_pick) {
++        const Binding b = split_router.key(position);
++        if (b.track != split_keyboard::punch_track) {
++            // A Tape key chooses a layout: the first Tape key is layout 1.
++            split_router.claim(pitch);
++            u32 layout = 0;
++            for (u32 i = 0; i < position; ++i)
++                if (split_router.key(i).track != split_keyboard::punch_track) ++layout;
++            if (layout >= split_layout_count) return true;
++            if (layout != split_layouts.current) {
++                split_layouts.current = static_cast<u8>(layout);
++                split_layouts_dirty = true;
++                split_apply_layout();
++                split_save_layouts();
++            }
++            char* out = split_append(text, "layout ");
++            split_append(out, layout + 1);
++            split_popup(text, split_popup_long);
++            split_confirm(position, false, text);
++            return true;
++        }
++        split_pick_key = position;
++        split_router.play(pitch, b, velocity, split_host);
++        return true;
++    }
++    const Binding chosen = {static_cast<u8>(split_keyboard::punch_track),
++                            static_cast<u8>(split_keyboard::punch_first_pitch + position)};
++    split_router.assign(split_pick_key, chosen);
++    u32 k = 0;
++    for (u32 i = 0; i < split_pick_key; ++i)
++        if (split_router.key(i).track == split_keyboard::punch_track) ++k;
++    if (k < split_layout_keys && split_layouts.fx[split_layouts.current][k] != chosen.pitch) {
++        split_layouts.fx[split_layouts.current][k] = chosen.pitch;
++        split_layouts_dirty = true;
++    }
++    split_router.play(pitch, chosen, velocity, split_host);
++    char* out = split_append(text, "key ");
++    out = split_append(out, split_pick_key + 1);
++    out = split_append(out, " = fx ");
++    split_append(out, position + 1);
++    split_popup(text, split_popup_long);
++    split_confirm(position, true, text);
++    split_pick_key = split_no_pick;
++    return true;
++}
++
++// Diagnostic popup for a key while the mode is on, e.g. "split t13 p60 tape"
++// or "split t13 p41 outside". No popup at all on a key means Tape keys never
++// reach this hook.
++void split_report(u32 track, u32 pitch, bool routed) {
++    char text[48];
++    char* out = split_append(text, "split t");
++    out = split_append(out, track);
++    out = split_append(out, " p");
++    out = split_append(out, pitch);
++    const u32 position = split_position(pitch);
++    if (track != split_keyboard::tape_track) split_append(out, " not Tape");
++    else if (position >= split_keyboard::key_count) split_append(out, " outside");
++    else if (!split_context()) split_append(out, " not on Tape page");
++    else if (shift_held()) split_append(out, " shift held");
++    else if (!routed) split_append(out, " passed");
++    else {
++        out = split_append(out, split_router.key(position).track == split_keyboard::punch_track ? " punch" : " tape");
++        if (!split_last_started) split_append(out, " silent");
++    }
++    split_popup(text);
++}
++
++// Diagnostic popup for a key played on the Punch-in FX track itself (its own
++// page), so its stock arguments can be compared with what the split sends:
++// e.g. "in t9 p101 a65535 65535 0 s1 f1 noev". The split's own notes never pass here.
++void split_observe(u32 track, u32 pitch, u32 a3, u32 a4, u32 a6, u32 source, u32 flags, const void* event) {
++    if (!split_diagnostics || track != split_keyboard::punch_track) return;
++    char text[64];
++    char* out = split_append(text, "in t");
++    out = split_append(out, track);
++    out = split_append(out, " p");
++    out = split_append(out, pitch);
++    out = split_append(out, " a");
++    out = split_append(out, a3 & 0xffff);
++    out = split_append(out, " ");
++    out = split_append(out, a4 & 0xffff);
++    out = split_append(out, " ");
++    out = split_append(out, a6 ? 1u : 0u);
++    out = split_append(out, " s");
++    out = split_append(out, source & 0xff);
++    out = split_append(out, " f");
++    out = split_append(out, flags & 0xffff);
++    split_append(out, event ? " ev" : " noev");
++    split_popup(text);
++}
++
++bool split_press(u32 track, u32 pitch, u32 velocity, const void* event) {
++    (void)event;
++    split_sync();
++    // Presses arrive here with no stock key event on the device. The SDK's
++    // own machine notes call stock's note-on directly and never reach this
++    // hook; the router only takes Tape-track keys.
++    const bool eligible = split_context() && (!shift_held() || split_shift_latched);
++    if (split_picking && eligible && track == split_keyboard::tape_track && split_pick(pitch, velocity))
++        return true;
++    const bool reporting = split_diagnostics && split_router.active();
++    const bool routed = split_router.press(track, pitch, split_position(pitch), split_tape_offset(),
++                                           velocity, eligible, split_host);
++    if (reporting) split_report(track, pitch, routed);
++    return routed;
++}
++
++// MIDI in (stock's 8d57d012 and 8d57d6c8 note starts, 8d57d73e note end): a
++// note on the Tape track follows the split while it is on, on any page. MIDI
++// notes 53-76 are the 24 keys at octave 0 (53-64 the Punch-in half, 65-76
++// Tape, which the Tape octave moves as it does the keys); other notes, and
++// everything while recording, are stock's.
++bool split_midi_press(u32 track, u32 pitch, u32 velocity) {
++    if (pitch >= 128) return false;
++    split_sync();
++    const bool eligible = word(kProject) && !split_recording();
++    const i32 position = static_cast<i32>(pitch) - static_cast<i32>(split_router.first_pitch());
++    const u32 at = position < 0 || position >= static_cast<i32>(split_keyboard::key_count)
++        ? split_keyboard::key_count : static_cast<u32>(position);
++    return split_router.press(track, pitch + split_midi_slot, at, split_tape_offset(), velocity, eligible, split_host);
++}
++bool split_midi_release(u32 pitch) {
++    return pitch < 128 && split_router.release(pitch + split_midi_slot, split_host);
++}
++
++bool split_release(u32 pitch, const void* event) {
++    // Releases arrive without an event too. The router only ends notes for
++    // keys it took or passed on itself, so other note-offs are untouched.
++    (void)event;
++    split_last_end = 0xff;
++    const bool taken = split_router.release(pitch, split_host);
++    if (split_diagnostics && split_last_end != 0xff) {
++        char text[48];
++        char* out = split_append(text, "split p");
++        out = split_append(out, pitch);
++        out = split_append(out, split_last_end == 0 ? " end" : split_last_end == 1 ? " end: not sounding" :
++                                                              " end: project changed");
++        if (word(0x840a0538) != split_generation) split_append(out, " gen");
++        split_popup(text);
++    }
++    return taken;
++}
++}
++}}
++
++// The split's header on the Tape page while it is on: "fx+tape" and the
++// Tape icon, centred, over stock's icon and speed (split_header.svg). A
++// standalone stock panel (constructor 8d520844 with page 0 registers no
++// screen; 8d520ce0 loads its document; 8d51fe1c draws it), as the OTT panel
++// and input monitor use. Called by the compositor after each painted slot.
++namespace opxy { namespace platform { namespace {
++struct SplitPanel {
++    const void* vtable;
++    const char* asset;
++    const void* svg;      // the loaded document, 0 until it loads
++    u32 page;
++    const void* loader;
++    u32 stock20;
++    void* values[4];
++    void* titles[4];
++    u32 stock56[5];
++};
++static_assert(sizeof(void*) != 4 || sizeof(SplitPanel) == 76, "Stock 1.2.1 screen object");
++void split_panel_keep(SplitPanel*) {}
++void split_panel_frame(SplitPanel*, i32) {}
++struct SplitPanelMethods {
++    void (*destroy)(SplitPanel*);
++    void (*destroy_delete)(SplitPanel*);
++    const void* stock8;
++    void (*frame)(SplitPanel*, i32);
++    void (*init)(SplitPanel*);
++    const void* stock20;
++};
++const SplitPanelMethods split_panel_methods = {split_panel_keep, split_panel_keep,
++    reinterpret_cast<const void*>(0x8d51fcd4), split_panel_frame, split_panel_keep,
++    reinterpret_cast<const void*>(0x8c0867f0)};
++SplitPanel split_panel;
++bool split_panel_constructed, split_panel_failed;
++// One centred line in the empty space under stock's waveform and keyboard
++// strip: the split's mode (performing, or the pick steps), replaced while
++// Shift is held by what minus and plus do, the two balanced either side of
++// the centre. Nothing of stock's is covered.
++enum SplitPanelText { split_text_centre, split_text_minus, split_text_plus, split_text_line,
++                      split_text_minus_sign, split_text_plus_sign,
++                      split_text_pick_fx, split_text_pick_or, split_text_pick_layout, split_text_count };
++const char* const split_panel_ids[split_text_count] = {"split_title", "split_minus", "split_plus", "split_line",
++                                                       "split_minus_sign", "split_plus_sign",
++                                                       "split_pick_fx", "split_pick_or", "split_pick_layout"};
++// Two placements. On the Tape page (aux tab 0, M1): the mode centred under
++// stock's strip, mirroring the tape icon above it (tape.svg: reels centred
++// at y 40, strip 80-145, so the text's centre sits 40 below the strip); while
++// Shift is held, a faint line straight down the middle, in line with the tape
++// icon; the minus and plus signs at fixed places the same distance either
++// side of it (wide enough for the longest choice), and each choice centred
++// halfway between its sign and the line. On Tape's other pages, whose
++// graphics fill the middle: the same, smaller, in the bottom-left corner.
++// Anchors are stock's (0 start, 1 middle, 2 end at +96).
++struct SplitPlacement { u32 anchor[split_text_count]; opxy::i32 x[split_text_count], scale, baseline; };
++const SplitPlacement split_placements[2] = {
++    // mode, minus choice, plus choice, line, minus sign, plus sign, then pick
++    // mode's first step: "fx key" and "layout" centred halfway between the
++    // strip's edges (0 and 480) and its middle, "or" in the middle.
++    {{1, 1, 1, 1, 1, 1, 1, 1, 1}, {240, 170, 310, 240, 100, 380, 120, 240, 360}, 460, 191},  // about 11 px; signs 140 out
++    {{0, 1, 1, 1, 1, 1, 1, 1, 1}, {8, 63, 173, 118, 8, 228, 63, 118, 173}, 380, 212},       // about 9 px; signs 110 out
++};
++// Behind "fx key" and "layout" on the Tape page: a grey one-octave keyboard
++// each (split_pick.svg), for the two halves of the keyboard they choose from.
++// Every key of the drawn keyboard (position 0 is its first key, F) has a dim
++// and a bright fill, shown by the node's visible byte (+92, which stock's
++// renderer reads) as pick mode needs: in its first step the two octaves glow
++// dim in turn (a Punch-in key, or a Tape key for a layout); choosing an FX,
++// all 24 pulse dim; a key just chosen is bright (a chosen FX flashes 4 times).
++SplitPanel split_keys;
++bool split_keys_constructed, split_keys_failed;
++unsigned char* split_key_dim[split_keyboard::key_count];
++unsigned char* split_key_lit[split_keyboard::key_count];
++unsigned char* split_key_join[2];
++void split_key_show(unsigned char* node, bool shown) { node[92] = shown ? 1 : 0; }
++unsigned char* split_slot_box[split_layout_count];
++unsigned char* split_slot_lit[split_layout_count];
++bool split_slots_bound;
++bool split_keys_bind() {
++    char id[8] = {'d', 0};
++    for (u32 n = 0; n < split_keyboard::key_count; ++n) {
++        id[0] = 'd';
++        char* out = split_append(id + 1, n);
++        (void)out;
++        split_key_dim[n] = static_cast<unsigned char*>(find_node(&split_keys, id));
++        id[0] = 'b';
++        split_key_lit[n] = static_cast<unsigned char*>(find_node(&split_keys, id));
++        if (!split_key_dim[n] || !split_key_lit[n]) return false;
++    }
++    split_key_join[0] = static_cast<unsigned char*>(find_node(&split_keys, "join_l"));
++    split_key_join[1] = static_cast<unsigned char*>(find_node(&split_keys, "join_r"));
++    return split_key_join[0] && split_key_join[1];
++}
++void split_keys_animate(__UINT64_TYPE__ now) {
++    const u32 half = split_keyboard::key_count / 2;
++    const bool confirming = split_pick_key == split_no_pick && split_confirming(now);
++    const u32 left = confirming ? static_cast<u32>(split_confirm_until - now) : 0;
++    // Pulses: 0.7 s an octave in the first step, 0.5 s on and off choosing an FX.
++    // In 32 bits (units of 1.024 ms): Blackfin has no 64-bit divide.
++    const u32 t = static_cast<u32>(now >> 10);
++    const bool second = (t / 684u) & 1u;
++    const bool on = !((t / 488u) & 1u);
++    for (u32 n = 0; n < split_keyboard::key_count; ++n) {
++        bool dim = false, lit = false;
++        if (confirming) lit = n == split_confirm_key && (!split_confirm_flash || (left / 250000) & 1u);
++        else if (split_pick_key != split_no_pick) dim = on;
++        else dim = (n >= half) == second;
++        split_key_show(split_key_dim[n], dim && !lit);
++        split_key_show(split_key_lit[n], lit);
++    }
++    const bool join = !confirming && split_pick_key == split_no_pick;
++    split_key_show(split_key_join[0], join);
++    split_key_show(split_key_join[1], join);
++}
++const u32 kAuxTab = 0x0801eae4;             // the aux page shown: 0..3 for M1..M4
++void* split_panel_nodes[split_text_count];
++char split_panel_shown[split_text_count][40];
++bool split_panel_bound;
++u32 split_panel_placed = 0xff;
++
++constexpr u32 split_text_size = 40;
++void split_panel_texts(char (&text)[split_text_count][split_text_size]) {
++    for (u32 i = 0; i < split_text_count; ++i) text[i][0] = 0;
++    char* out = text[split_text_centre];
++    // Shift held: always the same layout, so it is learnt once: the line,
++    // what minus does on its left and what plus does on its right, with the
++    // signs on the outside, even when one side does nothing here.
++    if (shift_held()) {
++        split_append(text[split_text_line], "|");
++        split_append(text[split_text_minus_sign], "-");
++        split_append(text[split_text_plus_sign], "+");
++        if (!split_router.active()) { split_append(text[split_text_plus], "fx+tape"); return; }
++        // Holding a Tape key: only its locks can be cleared; plus does nothing.
++        if (!split_picking && split_tape_key != split_no_key) { split_append(text[split_text_minus], "clear"); return; }
++        split_append(text[split_text_minus], split_picking ? "done" : "pick fx");
++        split_append(text[split_text_plus], "off");
++        return;
++    }
++    if (split_note_frames) { split_append(out, split_note_text); return; }
++    // A held Tape key with locks names them.
++    if (!split_picking && split_tape_key != split_no_key && split_layouts_loaded && split_lock_mask(split_tape_key)) {
++        out = split_append(out, "key ");
++        out = split_append(out, split_tape_key + 1u);
++        out = split_append(out, ":");
++        for (u32 i = 0; i < split_lock_words; ++i)
++            if (split_lock_mask(split_tape_key) >> i & 1u) { out = split_append(out, " "); out = split_append(out, split_lock_name[i]); }
++        return;
++    }
++    if (split_picking && split_pick_key == split_no_pick && split_confirming(split_now())) {
++        split_append(out, split_confirm_text);
++    } else if (split_picking) {
++        if (split_pick_key == split_no_pick) {
++            split_append(text[split_text_pick_fx], "fx key");
++            split_append(text[split_text_pick_or], "or");
++            split_append(text[split_text_pick_layout], "layout");
++        }
++        else {
++            out = split_append(out, "key ");
++            out = split_append(out, split_pick_key + 1u);
++            split_append(out, ": choose fx");
++        }
++    } else if (split_router.active()) {
++        split_append(out, "fx+tape");
++    }
++}
++}}}
++
++extern "C" void sdk_split_frame(opxy::u32 painted, opxy::u32 selected) __asm__("sdk_split_frame");
++void sdk_split_frame(opxy::u32 painted, opxy::u32 selected) {
++    using namespace opxy::platform;
++    using opxy::u32;
++    using opxy::i32;
++    // Drawn on the Tape page while the split is on, and while Shift is held
++    // there with it off (the hint for turning it on).
++    if (painted != selected || split_panel_failed || word(kScreen) != 1 ||
++        byte(kSelectedTrack) != opxy::split_keyboard::tape_track || !split_router.configured()) return;
++    // Knob turns while a Tape key is held become its locks.
++    split_tape_capture();
++    if (split_note_frames) --split_note_frames;
++    if (!split_router.active() && !shift_held()) return;
++    if (!split_panel_constructed) {
++        stock<void(SplitPanel*, u32, const char*)>(0x8d520844)(&split_panel, 0, "split_header.svg");
++        split_panel.vtable = &split_panel_methods;
++        split_panel_constructed = true;
++    }
++    if (!split_panel.svg) {
++        stock<void(SplitPanel*)>(0x8d520ce0)(&split_panel);
++        // A missing file is tried once, never every frame.
++        if (!split_panel.svg) { split_panel_failed = true; return; }
++        // The artwork places each text start-anchored where it reads well
++        // even if anchoring never runs. Stock measures the shown text as it
++        // draws; the low half of +88 is an earlier anchor's x adjustment
++        // (screen.hpp anchor_middle). Q10 matrix as the input monitor sets it.
++        split_panel_bound = true;
++        for (u32 n = 0; n < split_text_count; ++n) {
++            void* node = find_node(&split_panel, split_panel_ids[n]);
++            if (!node || *static_cast<const u32*>(node) != 0x840c5158u) { split_panel_bound = false; continue; }
++            split_panel_nodes[n] = node;
++        }
++        split_slots_bound = true;
++        for (u32 n = 0; n < split_layout_count; ++n) {
++            char id[8] = {'s', 0};
++            split_append(id + 1, n);
++            split_slot_box[n] = static_cast<unsigned char*>(find_node(&split_panel, id));
++            id[0] = 'l';
++            split_slot_lit[n] = static_cast<unsigned char*>(find_node(&split_panel, id));
++            if (!split_slot_box[n] || !split_slot_lit[n]) split_slots_bound = false;
++        }
++    }
++    // The placement follows the Tape page shown.
++    const u32 placement = word(kAuxTab) == 0 ? 0 : 1;
++    if (split_panel_bound && placement != split_panel_placed) {
++        split_panel_placed = placement;
++        const SplitPlacement& at = split_placements[placement];
++        for (u32 n = 0; n < split_text_count; ++n) {
++            unsigned char* bytes = static_cast<unsigned char*>(split_panel_nodes[n]);
++            *reinterpret_cast<u32*>(bytes + 88) &= 0xffff0000u;
++            *reinterpret_cast<u32*>(bytes + 96) = at.anchor[n];
++            const i32 matrix[9] = {at.scale, 0, 0, 0, at.scale, 0, at.x[n] * 1024, at.baseline * 1024, 1024};
++            stock<void(void*, const i32*)>(0x8d5f06a6)(split_panel_nodes[n], matrix);
++        }
++    }
++    // The layout grid (2 x 6 under the line, layout 1 top left) on the Tape
++    // page while the split is on, whatever the line shows.
++    if (split_panel_bound && split_slots_bound) {
++        const bool grid = placement == 0 && split_router.active();
++        for (u32 n = 0; n < split_layout_count; ++n) {
++            split_key_show(split_slot_box[n], grid);
++            split_key_show(split_slot_lit[n], grid && n == split_layouts.current);
++        }
++    }
++    // Without every text node only the artwork's own words could show, which
++    // would be wrong with the split off.
++    if (!split_panel_bound) {
++        if (split_router.active() && !split_note_frames) stock<void(SplitPanel*, u32)>(0x8d51fe1c)(&split_panel, 0);
++        return;
++    }
++    char text[split_text_count][split_text_size];
++    split_panel_texts(text);
++    for (u32 n = 0; n < split_text_count; ++n) {
++        u32 i = 0;
++        while (text[n][i] && text[n][i] == split_panel_shown[n][i]) ++i;
++        if (text[n][i] == split_panel_shown[n][i]) continue;
++        set_text(split_panel_nodes[n], text[n]);
++        for (i = 0; text[n][i]; ++i) split_panel_shown[n][i] = text[n][i];
++        split_panel_shown[n][i] = 0;
++    }
++    // The keyboards first, so the words read over them; only where they fit.
++    if (placement == 0 && split_picking && !shift_held() && !split_note_frames && !split_keys_failed) {
++        if (!split_keys_constructed) {
++            stock<void(SplitPanel*, u32, const char*)>(0x8d520844)(&split_keys, 0, "split_pick.svg");
++            split_keys.vtable = &split_panel_methods;
++            split_keys_constructed = true;
++        }
++        if (!split_keys.svg) {
++            stock<void(SplitPanel*)>(0x8d520ce0)(&split_keys);
++            // Drawn only with every key's fills found, so none shows unbidden.
++            if (!split_keys.svg || !split_keys_bind()) split_keys_failed = true;
++        }
++        if (!split_keys_failed) {
++            split_keys_animate(split_now());
++            stock<void(SplitPanel*, u32)>(0x8d51fe1c)(&split_keys, 0);
++        }
++    }
++    stock<void(SplitPanel*, u32)>(0x8d51fe1c)(&split_panel, 0);
++}
++
++bool opxy::split_keyboard::install(const void* owner, const Configuration& configuration) {
++    return platform::split_router.install(owner, configuration, platform::split_host);
++}
+diff --git a/sdk/platform/opxy-1.2.1/split_pick.svg b/sdk/platform/opxy-1.2.1/split_pick.svg
+new file mode 100644
+index 00000000..609084d9
+--- /dev/null
++++ b/sdk/platform/opxy-1.2.1/split_pick.svg
+@@ -0,0 +1,90 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="480" height="222" viewBox="0 0 480 222">
++  <rect x="64" y="169" width="112" height="32" fill="#141414" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="80" y1="187" x2="80" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="96" y1="187" x2="96" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="112" y1="187" x2="112" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="128" y1="187" x2="128" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="144" y1="187" x2="144" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="160" y1="187" x2="160" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <circle cx="72" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d0" cx="72" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b0" cx="72" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="80" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d1" cx="80" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b1" cx="80" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="88" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d2" cx="88" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b2" cx="88" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="96" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d3" cx="96" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b3" cx="96" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="104" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d4" cx="104" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b4" cx="104" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="112" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d5" cx="112" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b5" cx="112" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="120" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d6" cx="120" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b6" cx="120" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="136" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d7" cx="136" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b7" cx="136" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="144" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d8" cx="144" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b8" cx="144" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="152" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d9" cx="152" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b9" cx="152" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="160" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d10" cx="160" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b10" cx="160" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="168" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d11" cx="168" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b11" cx="168" cy="194" r="4" fill="#E6E6E6"/>
++  <line id="join_l" x1="176" y1="185" x2="230" y2="185" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line id="join_r" x1="250" y1="185" x2="304" y2="185" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <rect x="304" y="169" width="112" height="32" fill="#141414" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="320" y1="187" x2="320" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="336" y1="187" x2="336" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="352" y1="187" x2="352" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="368" y1="187" x2="368" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="384" y1="187" x2="384" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <line x1="400" y1="187" x2="400" y2="201" fill="none" stroke="#3C3C3C" stroke-width="0.5"/>
++  <circle cx="312" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d12" cx="312" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b12" cx="312" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="320" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d13" cx="320" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b13" cx="320" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="328" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d14" cx="328" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b14" cx="328" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="336" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d15" cx="336" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b15" cx="336" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="344" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d16" cx="344" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b16" cx="344" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="352" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d17" cx="352" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b17" cx="352" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="360" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d18" cx="360" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b18" cx="360" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="376" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d19" cx="376" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b19" cx="376" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="384" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d20" cx="384" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b20" cx="384" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="392" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d21" cx="392" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b21" cx="392" cy="194" r="4" fill="#E6E6E6"/>
++  <circle cx="400" cy="176" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d22" cx="400" cy="176" r="4" fill="#4B4B4B"/>
++  <circle id="b22" cx="400" cy="176" r="4" fill="#E6E6E6"/>
++  <circle cx="408" cy="194" r="4" fill="none" stroke="#4B4B4B" stroke-width="0.5"/>
++  <circle id="d23" cx="408" cy="194" r="4" fill="#4B4B4B"/>
++  <circle id="b23" cx="408" cy="194" r="4" fill="#E6E6E6"/>
++</svg>
+diff --git a/sdk/platform/opxy-1.2.1/stock.hpp b/sdk/platform/opxy-1.2.1/stock.hpp
+index e7261a21..e244b9cd 100644
+--- a/sdk/platform/opxy-1.2.1/stock.hpp
++++ b/sdk/platform/opxy-1.2.1/stock.hpp
+@@ -48,6 +48,7 @@ template <class Function, u32 kAddress> Function* stock_whole() {
+ }
+ inline u32 word(u32 address) { return *reinterpret_cast<const volatile u32*>(address); }
+ inline u32 byte(u32 address) { return *reinterpret_cast<const volatile unsigned char*>(address); }
++inline void store_word(u32 address, u32 value) { *reinterpret_cast<volatile u32*>(address) = value; }
+ 
+ // Globals.
+ const u32 kSelectedTrack = 0x840a0534;     // byte: the GUI's selected track
+diff --git a/sdk/platform/split_keyboard_router.hpp b/sdk/platform/split_keyboard_router.hpp
+new file mode 100644
+index 00000000..0c3aa286
+--- /dev/null
++++ b/sdk/platform/split_keyboard_router.hpp
+@@ -0,0 +1,171 @@
++#pragma once
++#include <opxy/split_keyboard.hpp>
++
++namespace opxy { namespace split_keyboard {
++
++// Every physical press retains its route through release. Cancellation releases
++// owned destinations and consumes their later key-up events. A destination shared
++// by several keys stays held until its last physical key is released.
++//
++// Slots are indexed by the raw pitch stock reports for the physical key, so a
++// release is matched to its press even when the octave changed in between. The
++// caller turns that pitch into a split position (0..23) at press time. Slots
++// 128-255 are a second input's (MIDI in), so its notes never meet the keys'.
++class Router {
++public:
++    static constexpr u32 slot_count = 256;
++    bool active() const { return active_; }
++    bool configured() const { return owner_ != nullptr; }
++    u32 first_pitch() const { return configuration_.first_input_pitch; }
++    Binding key(u32 position) const { return position < key_count ? configuration_.keys[position] : Binding{}; }
++
++    template<class Host>
++    bool install(const void* owner, const Configuration& c, Host& host) {
++        if (!owner || (owner_ && owner_ != owner) || !valid(c)) return false;
++        cancel(host);
++        owner_ = owner;
++        configuration_ = c;
++        return true;
++    }
++
++    // Reassign one position, e.g. a Punch-in key picked on the device. Notes
++    // already held keep the destination they started with.
++    bool assign(u32 position, Binding b) {
++        if (position >= key_count || !valid(b)) return false;
++        configuration_.keys[position] = b;
++        return true;
++    }
++
++    template<class Host>
++    void toggle(Host& host) {
++        if (active_) cancel(host);
++        else active_ = configured();
++    }
++
++    // Switch the mode off and end everything it holds.
++    template<class Host>
++    void cancel(Host& host) {
++        active_ = false;
++        release_held(host);
++    }
++
++    // End every held destination but keep the mode as it is (leaving the
++    // Tape track, Stop, a new project). Later key-ups are still consumed.
++    template<class Host>
++    void release_held(Host& host, u32 first = 0, u32 end = slot_count) {
++        for (u32 i = first; i < end && i < slot_count; ++i) {
++            Slot& s = slots_[i];
++            if (s.state != State::held) continue;
++            const Binding destination = s.destination;
++            s.state = State::suppressed;
++            if (!has_destination(destination)) host.end(destination);
++        }
++    }
++
++    bool holding() const {
++        for (u32 i = 0; i < slot_count; ++i)
++            if (slots_[i].state == State::held) return true;
++        return false;
++    }
++
++    // Called for physical keyboard presses. true consumes the original event.
++    // Existing ordinary presses retain stock routing across a mode toggle.
++    // position: the key's place on the split (0..23), key_count when outside.
++    // tape_offset: semitones added to a Tape destination for this press.
++    template<class Host>
++    bool press(u32 input_track, u32 pitch, u32 position, i32 tape_offset, u32 velocity,
++               bool eligible, Host& host) {
++        if (pitch >= slot_count) return false;
++        Slot& s = slots_[pitch];
++        if (s.state == State::forwarded) return false;
++        if (s.state != State::up) return true;
++        if (input_track != tape_track) return false;
++        if (!active_ || !eligible || position >= key_count) {
++            s.state = State::forwarded;
++            return false;
++        }
++        Binding destination = configuration_.keys[position];
++        if (destination.track == tape_track) {
++            const i32 moved = static_cast<i32>(destination.pitch) + tape_offset;
++            if (moved < 0 || moved >= 128) {
++                s.state = State::suppressed;
++                return true;
++            }
++            destination.pitch = static_cast<u8>(moved);
++        }
++        take(s, destination, velocity, host);
++        return true;
++    }
++
++    // Play a chosen destination for a physical key (auditioning a pick). The
++    // key's release ends it like any routed press.
++    template<class Host>
++    bool play(u32 pitch, Binding destination, u32 velocity, Host& host) {
++        if (pitch >= slot_count) return false;
++        Slot& s = slots_[pitch];
++        if (s.state != State::up) return s.state != State::forwarded;
++        take(s, destination, velocity, host);
++        return true;
++    }
++
++    // Consume a physical key and its later release without playing anything.
++    bool claim(u32 pitch) {
++        if (pitch >= slot_count) return false;
++        Slot& s = slots_[pitch];
++        if (s.state == State::up) s.state = State::suppressed;
++        return s.state != State::forwarded;
++    }
++
++    // The selected track may have changed since press. The stored ownership
++    // determines release routing for a physical keyboard event.
++    template<class Host>
++    bool release(u32 pitch, Host& host) {
++        if (pitch >= slot_count) return false;
++        Slot& s = slots_[pitch];
++        const State state = s.state;
++        const Binding destination = s.destination;
++        s.state = State::up;
++        if (state == State::held && !has_destination(destination)) host.end(destination);
++        return state == State::held || state == State::suppressed;
++    }
++
++private:
++    enum class State : u8 { up, forwarded, held, suppressed };
++    struct Slot {
++        State state;
++        Binding destination;
++    };
++    Slot slots_[slot_count] = {};
++    const void* owner_ = nullptr;
++    Configuration configuration_ = {};
++    bool active_ = false;
++
++    template<class Host>
++    void take(Slot& s, Binding destination, u32 velocity, Host& host) {
++        const bool shared = has_destination(destination);
++        s.destination = destination;
++        if (shared || host.start(destination, velocity)) s.state = State::held;
++        else s.state = State::suppressed;
++    }
++
++    static bool valid(Binding b) {
++        return (b.track == punch_track || b.track == tape_track) && b.pitch < 128;
++    }
++    static bool valid(const Configuration& c) {
++        if (c.first_input_pitch > 128 - key_count) return false;
++        for (u32 i = 0; i < key_count; ++i)
++            if (!valid(c.keys[i])) return false;
++        return true;
++    }
++
++    bool has_destination(Binding destination) const {
++        for (u32 i = 0; i < slot_count; ++i) {
++            const Slot& s = slots_[i];
++            if (s.state == State::held && s.destination.track == destination.track &&
++                s.destination.pitch == destination.pitch) return true;
++        }
++        return false;
++    }
++};
++
++}}
+diff --git a/tests/fixtures/extension_stock.cpp b/tests/fixtures/extension_stock.cpp
+index 214e286a..18c9f5ed 100644
+--- a/tests/fixtures/extension_stock.cpp
++++ b/tests/fixtures/extension_stock.cpp
+@@ -120,6 +120,7 @@ __UINT64_TYPE__ insert(void* c, const PatternNote* note, i32 radius) {
+     return static_cast<__UINT64_TYPE__>(slot) << 32;
+ }
+ void publish(u32 t) { failed |= t != last_track; ++publishes; }
++int keyboard_octave(u32) { return 0; }
+ void popup(const char* text,u32 a,u32 b,u32 duration) {
+     const char expected[]="probed";
+     for (u32 i=0;i<sizeof(expected);++i) failed |= text[i]!=expected[i];
+@@ -182,6 +183,7 @@ Address host_stock_address(Address address) {
+         case 0x8d58f24c: return reinterpret_cast<Address>(&insert);
+         case 0x8d587668: return reinterpret_cast<Address>(&publish);
+         case 0x8d549168: return reinterpret_cast<Address>(&popup);
++        case 0x8d58f65c: return reinterpret_cast<Address>(&keyboard_octave);
+     }
+     static const u32 ratios[32]={3,1,2,1,4,3,1,1,3,4,1,2,1,3,1,4,1,5,1,6,1,7,1,8,1,9,1,12,1,16,1,32};
+     if (address>=0x840a36e0 && address<0x840a3760) return reinterpret_cast<Address>(ratios)+(address-0x840a36e0);
+diff --git a/tests/fixtures/split_keyboard.cpp b/tests/fixtures/split_keyboard.cpp
+new file mode 100644
+index 00000000..6f007176
+--- /dev/null
++++ b/tests/fixtures/split_keyboard.cpp
+@@ -0,0 +1,147 @@
++#include "../../sdk/platform/split_keyboard_router.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++using namespace opxy;
++using namespace opxy::split_keyboard;
++
++void require(bool ok, const char* text) {
++    if (ok) return;
++    std::fprintf(stderr, "%s\n", text);
++    std::exit(1);
++}
++
++struct Host {
++    struct Event { Binding binding; bool pressed; };
++    std::vector<Event> events;
++    bool available = true;
++    bool start(Binding b, u32) {
++        if (!available) return false;
++        events.push_back({b, true});
++        return true;
++    }
++    void end(Binding b) { events.push_back({b, false}); }
++};
++
++// Position of a raw pitch at octave 0, as the stock adapter computes it.
++u32 at(u32 pitch) { return pitch >= 53 && pitch < 77 ? pitch - 53 : key_count; }
++bool press(Router& r, u32 pitch, Host& h, bool eligible = true, u32 track = tape_track, i32 offset = 0) {
++    return r.press(track, pitch, at(pitch), offset, 100, eligible, h);
++}
++
++int main() {
++    const unsigned char owner = 0, other_owner = 0;
++    Configuration c = default_configuration();
++    Host h;
++    Router r;
++    require(r.install(&owner, c, h), "Default map was refused");
++    require(!r.active(), "Registration enabled the mode");
++    require(!r.install(&other_owner, c, h), "A second owner acquired the keyboard");
++    Configuration bad = c;
++    bad.keys[0].track = 0;
++    require(!r.install(&owner, bad, h), "An instrument destination was accepted");
++    bad = c;
++    bad.first_input_pitch = 105;
++    require(!r.install(&owner, bad, h), "An overflowing range was accepted");
++    require(c.keys[0].pitch == 101 && c.keys[11].pitch == 112, "Punch-in half is not FX 1-12");
++    require(c.keys[12].pitch == 69 && c.keys[23].pitch == 80, "Tape half does not start at its first 16th");
++
++    // A key pressed before activation must finish through its original route.
++    require(!press(r, 53, h), "Disabled mode consumed a note");
++    r.toggle(h);
++    require(!press(r, 53, h), "Toggle changed an existing press");
++    require(!r.release(53, h), "Toggle consumed an existing stock release");
++    require(h.events.empty(), "Disabled note generated an extra effect");
++
++    // All 24 assignments can be held together, then released independently.
++    for (u32 i = 0; i < 24; ++i)
++        require(press(r, 53 + i, h), "Mapped press passed through");
++    require(h.events.size() == 24, "Simultaneous keys were dropped");
++    require(h.events[0].binding.track == punch_track, "Left half missed Punch-in FX");
++    require(h.events[12].binding.track == tape_track && h.events[12].binding.pitch == 69,
++            "Right half missed Tape's first 16th");
++    for (u32 i = 0; i < 24; ++i)
++        require(r.release(76 - i, h), "Mapped release passed through");
++    require(h.events.size() == 48, "Release count was unbalanced");
++
++    // The Tape offset moves only Tape destinations, fixed at press time.
++    h.events.clear();
++    require(r.press(tape_track, 65, 12, 12, 100, true, h), "Offset Tape key passed through");
++    require(r.press(tape_track, 53, 0, 12, 100, true, h), "Offset Punch key passed through");
++    require(h.events[0].binding.pitch == 81 && h.events[1].binding.pitch == 101,
++            "Offset moved the wrong half");
++    require(r.release(65, h) && h.events[2].binding.pitch == 81, "Offset release ended another pitch");
++    r.release(53, h);
++    // A Tape destination moved out of range is consumed silently.
++    h.events.clear();
++    require(r.press(tape_track, 65, 12, 100, 100, true, h) && h.events.empty(), "Out-of-range Tape played");
++    require(r.release(65, h) && h.events.empty(), "Out-of-range Tape release leaked");
++
++    // Two physical keys may share one selected effect.
++    c.keys[1] = c.keys[0];
++    require(r.install(&owner, c, h), "Map replacement failed");
++    r.toggle(h);
++    h.events.clear();
++    press(r, 53, h);
++    press(r, 54, h);
++    require(h.events.size() == 1, "A shared destination retriggered");
++    r.release(53, h);
++    require(h.events.size() == 1, "First release ended another held key");
++    r.release(54, h);
++    require(h.events.size() == 2 && !h.events.back().pressed, "Last shared release was lost");
++
++    // Releasing held notes keeps the mode on and balances later releases.
++    h.events.clear();
++    press(r, 53, h);
++    press(r, 65, h);
++    require(r.holding(), "Held keys were not reported");
++    r.release_held(h);
++    require(h.events.size() == 4 && r.active() && !r.holding(), "Latched release changed the mode");
++    require(r.release(53, h) && r.release(65, h), "Released keys escaped into stock");
++    require(h.events.size() == 4, "Release emitted duplicate destination releases");
++    // Cancelling switches it off.
++    press(r, 53, h);
++    r.cancel(h);
++    require(h.events.size() == 6 && !r.active(), "Cancel left a destination held");
++    require(r.release(53, h), "Cancel release escaped into stock");
++
++    // A refused onset consumes its own release without applying a Tape key.
++    r.toggle(h);
++    h.events.clear();
++    h.available = false;
++    require(press(r, 53, h), "Rejected onset triggered stock Tape");
++    require(r.release(53, h), "Rejected onset leaked a release");
++    require(h.events.empty(), "Refused onset emitted an event");
++    h.available = true;
++    require(!press(r, 53, h, true, 0), "Instrument input was intercepted");
++    require(!r.press(tape_track, 200, key_count, 0, 100, true, h), "Invalid input was intercepted");
++    require(!press(r, 53, h, false), "Shift or a modal context was intercepted");
++    require(!r.release(53, h), "Bypassed press did not retain stock release");
++    require(!press(r, 90, h), "Key outside the split was intercepted");
++    require(!r.release(90, h), "Key outside the split kept its release");
++
++    // Picking: assign, audition with play, and claim a key silently.
++    require(r.assign(0, {static_cast<u8>(punch_track), 124}), "Pick was refused");
++    require(!r.assign(0, {0, 60}), "An instrument pick was accepted");
++    require(!r.assign(24, {static_cast<u8>(punch_track), 101}), "A pick past the split was accepted");
++    require(r.key(0).pitch == 124, "Pick did not change the map");
++    h.events.clear();
++    press(r, 53, h);
++    require(h.events.size() == 1 && h.events[0].binding.pitch == 124, "Picked key played its old FX");
++    r.release(53, h);
++    h.events.clear();
++    require(r.play(60, {static_cast<u8>(punch_track), 110}, 100, h) && h.events.size() == 1, "Audition did not play");
++    require(r.release(60, h) && h.events.size() == 2, "Audition release was lost");
++    require(r.claim(61) && r.release(61, h) && h.events.size() == 2, "Claimed key made a sound");
++
++    // Replacing a held mapping releases its old destination and swallows the
++    // old key-up even after a different input range has been installed.
++    press(r, 53, h);
++    c.first_input_pitch = 65;
++    require(r.install(&owner, c, h), "Input-range replacement failed");
++    const auto after = h.events.size();
++    require(r.release(53, h), "Remap lost an old held key identity");
++    require(h.events.size() == after, "Remap emitted a second key-up");
++    std::puts("PASS: split router, 24 keys, Tape offsets, picks, latching, shared targets and rejected onsets");
++}
+diff --git a/tests/fixtures/split_keyboard_stock.cpp b/tests/fixtures/split_keyboard_stock.cpp
+new file mode 100644
+index 00000000..84e80b79
+--- /dev/null
++++ b/tests/fixtures/split_keyboard_stock.cpp
+@@ -0,0 +1,486 @@
++#include <opxy/extension.hpp>
++#include <opxy/types.hpp>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++using namespace opxy;
++namespace {
++struct Note { u32 track, pitch, source; };
++std::vector<Note> notes;
++std::map<u32, u32> words;
++std::map<u32, u32> bytes;
++unsigned starts, ends, popups;
++bool shifted;
++
++void require(bool condition, const char* text) {
++    if (condition) return;
++    std::fprintf(stderr, "%s\n", text);
++    std::exit(1);
++}
++
++void note_on(u32, u32 track, u32 pitch, u32 a3, u32 a4, u32, u32, u32 source,
++             u32, u32, u32 flags, const void* event) {
++    require(flags == 0 && event == nullptr, "Routed note entered stock recording");
++    // Stock's own key values: held until released (a Tape key loops while held).
++    require(a3 == 0xffffffffu && a4 == 0xffffffffu, "Routed note is not held like a stock key");
++    if (track == 9) require(pitch >= 101 && pitch <= 124, "Punch-in note outside stock's Punch-in keys");
++    notes.push_back({track, pitch, source});
++    ++starts;
++}
++void note_off(u32, u32 track, u32 pitch, u32 source, u32, const void*) {
++    for (auto i = notes.begin(); i != notes.end(); ++i) {
++        if (i->track == track && i->pitch == pitch && i->source == source) {
++            notes.erase(i);
++            ++ends;
++            return;
++        }
++    }
++    require(false, "Release had no owned note");
++}
++__UINT64_TYPE__ clock_now(u32) { return 1234; }
++__UINT64_TYPE__ fake_us = 1000000;
++void wall_now(__UINT64_TYPE__* t) { *t = fake_us; }
++int tape_octave;
++// The device's files, in memory.
++struct FakeFile { std::string path, data; size_t at; bool write; };
++std::map<std::string, std::string> files;
++unsigned writes;
++FakeFile* file_open(const char* path, const char* mode) {
++    const bool write = mode[0] == 'w';
++    if (!write && !files.count(path)) return nullptr;
++    return new FakeFile{path, write ? std::string() : files[path], 0, write};
++}
++u32 file_read(void* data, u32 size, u32 count, FakeFile* f) {
++    if (f->data.size() - f->at < size * count) return 0;
++    std::memcpy(data, f->data.data() + f->at, size * count);
++    f->at += size * count;
++    return count;
++}
++u32 file_write(const void* data, u32 size, u32 count, FakeFile* f) {
++    f->data.append(static_cast<const char*>(data), size * count);
++    return count;
++}
++int file_close(FakeFile* f) {
++    if (f->write) { files[f->path] = f->data; ++writes; }
++    delete f;
++    return 0;
++}
++int octave(u32 track) { require(track == 13, "Octave read for another track"); return tape_octave; }
++u32 pattern(u32 track) { return words[0x1000 + track]; }
++// The Tape track's current pattern, whose stored words the Tape page shows.
++constexpr u32 tape_data = 0x70000;
++u32 track_data(u32 track) { require(track == 13, "Stored words of another track"); return tape_data; }
++u32 stored(u32 index) { return words[tape_data + 0x3864 + index * 4]; }
++// Stock's live and edit setters for the Tape track's words.
++unsigned live_sets, edit_sets;
++u32 tape_word(u32 index) { return 0x86bd027cu + 0x4080u + (13u * 58u + index) * 4u; }
++void live_set(u32 project, u32 track, u32 index, u32 value) {
++    require(project == 0x86bd027cu && track == 13 && static_cast<int>(value) >= 0, "Live setter misused");
++    words[tape_word(index)] = value;
++    ++live_sets;
++}
++void edit_set(u32 project, u32 track, u32 index, u32 value) {
++    require(project == 0x86bd027cu && track == 13 && static_cast<int>(value) >= 0, "Edit setter misused");
++    words[tape_word(index)] = value;
++    ++edit_sets;
++}
++std::string last_popup;
++void popup(const char* text, u32, u32, u32) { ++popups; last_popup = text; }
++void* function(u32 address) {
++    switch (address) {
++        case 0x8d595738: return reinterpret_cast<void*>(&note_on);
++        case 0x8d595420: return reinterpret_cast<void*>(&note_off);
++        case 0x8d59357c: return reinterpret_cast<void*>(&clock_now);
++        case 0x8d5be3a0: return reinterpret_cast<void*>(&wall_now);
++        case 0x8d586014: return reinterpret_cast<void*>(&pattern);
++        case 0x8d549168: return reinterpret_cast<void*>(&popup);
++        case 0x8d58f65c: return reinterpret_cast<void*>(&octave);
++        case 0x8d5acea8: return reinterpret_cast<void*>(&live_set);
++        case 0x8d587708: return reinterpret_cast<void*>(&track_data);
++        case 0x8d5acf28: return reinterpret_cast<void*>(&edit_set);
++        case 0x8fed0348: return reinterpret_cast<void*>(&file_open);
++        case 0x8fed05bc: return reinterpret_cast<void*>(&file_read);
++        case 0x8fed0780: return reinterpret_cast<void*>(&file_write);
++        case 0x8fed00ae: return reinterpret_cast<void*>(&file_close);
++    }
++    std::abort();
++}
++}
++
++namespace opxy { namespace platform {
++const u32 kController = 0x10000, kProject = 0x20000, kRecorder = 0x30000;
++const u32 kScreen = 0x40000, kSelectedTrack = 0x50000, kInputEnabled = 0x60000;
++u32 word(u32 address) {
++    return address == kController + 0x3048 ? notes.size() : words[address];
++}
++u32 byte(u32 address) {
++    if (address >= kController + 0x2a08 && address < kController + 0x2a08 + notes.size() * 32) {
++        const u32 offset = address - kController - 0x2a08;
++        const Note& n = notes[offset / 32];
++        switch (offset % 32) {
++            case 0xc: return n.track;
++            case 0xd: return n.pitch;
++            case 0x11: return n.source;
++        }
++    }
++    return bytes[address];
++}
++void store_word(u32 address, u32 value) { words[address] = value; }
++bool shift_held() { return shifted; }
++template<class Function> Function* stock(u32 address) {
++    return reinterpret_cast<Function*>(function(address));
++}
++inline void set_text(void*, const char*) { std::abort(); }
++inline void* find_node(void*, const char*) { std::abort(); }
++}}
++
++#include "../../sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp"
++
++u32 last_pitch() { return notes.back().pitch; }
++
++int main() {
++    using namespace opxy::platform;
++    using namespace opxy::split_keyboard;
++    const u32 plus_down[4] = {extensions::keys::plus, 1, 0, 0};
++    const u32 plus_up[4] = {extensions::keys::plus, 0, 0, 0};
++    const u32 minus_down[4] = {extensions::keys::minus, 1, 0, 0};
++    const u32 minus_up[4] = {extensions::keys::minus, 0, 0, 0};
++    auto shifted_key = [](const u32* down, const u32* up) {
++        shifted = true;
++        const bool taken = split_control(down);
++        require(split_control(down), "Toggle repeat passed through");
++        shifted = false;
++        require(split_control(up), "Toggle release passed through");
++        return taken;
++    };
++    const unsigned char owner = 0;
++    require(install(&owner, default_configuration()), "Install failed");
++    // A saved file from an earlier session: layout 1 in use, layout 2's first
++    // key changed to FX 24.
++    {
++        SplitLayouts saved = {};
++        std::memcpy(saved.magic, "TPS1", 4);
++        saved.current = 0;
++        saved.count = 12;
++        saved.keys = 12;
++        for (u32 i = 0; i < 12; ++i)
++            for (u32 k = 0; k < 12; ++k) saved.fx[i][k] = static_cast<u8>(101 + k);
++        saved.fx[1][0] = 124;
++        saved.check = split_layout_check(saved);
++        files[split_layout_path] = std::string(reinterpret_cast<const char*>(&saved), sizeof saved);
++    }
++    words[kScreen] = 1;
++    words[kProject] = 123;
++    words[0x840a0538] = 1;
++    bytes[kSelectedTrack] = tape_track;
++    bytes[kInputEnabled] = 1;
++
++    // Shift + minus does nothing while the split is off; unshifted keys are stock's.
++    require(!split_control(minus_down) && !split_control(minus_up), "Unshifted minus was taken");
++    shifted = true;
++    require(!split_control(minus_down), "Pick mode opened with the split off");
++    shifted = false;
++    split_control(minus_up);
++    require(shifted_key(plus_down, plus_up), "Toggle press passed through");
++    require(split_router.active() && last_popup == "fx+tape", "Split did not switch on");
++    require(!split_control(plus_down) && !split_control(plus_up), "Unshifted plus (octave) was taken");
++
++    // Left half: Punch-in FX 1-12. Right half: Tape from its first 16th.
++    require(split_press(tape_track, 53, 100, nullptr) && last_pitch() == 101, "First key is not Punch-in FX 1");
++    require(split_press(tape_track, 65, 100, nullptr) && last_pitch() == 69 && notes.back().track == tape_track,
++            "First Tape key is not the first 16th");
++    require(split_release(53, nullptr) && split_release(65, nullptr) && notes.empty(), "Releases left notes");
++    split_observe(punch_track, 101, 0xffffffffu, 0xffffffffu, 0, 1, 1, nullptr);
++    require(popups == 1, "Diagnostics popups are still on");
++
++    // Octave: stock steps Tape two octaves per press (effective 2 = one press
++    // up). The Punch-in half stays; the Tape half moves one 24-pitch block.
++    tape_octave = 2;
++    require(split_press(tape_track, 77, 100, nullptr) && last_pitch() == 101, "Octave moved the Punch-in half");
++    require(split_press(tape_track, 89, 100, nullptr) && last_pitch() == 93, "Octave did not move Tape a block");
++    // The octave changes back while both are held: releases still end them.
++    tape_octave = 0;
++    require(split_release(77, nullptr) && split_release(89, nullptr) && notes.empty(), "Octave change lost releases");
++    tape_octave = -2;
++    require(split_press(tape_track, 29, 100, nullptr) && last_pitch() == 101, "Octave down moved the Punch-in half");
++    require(split_press(tape_track, 41, 100, nullptr) && last_pitch() == 45, "Octave down did not move Tape");
++    split_release(29, nullptr);
++    split_release(41, nullptr);
++    tape_octave = 0;
++
++    // Latched: other pages, other tracks, Stop and a new project keep it on.
++    words[kScreen] = 5;
++    split_sync();
++    require(!split_press(tape_track, 60, 100, nullptr) && !split_release(60, nullptr), "Off-page key was taken");
++    words[kScreen] = 1;
++    split_press(tape_track, 54, 100, nullptr);
++    split_press(tape_track, 66, 100, nullptr);
++    bytes[kSelectedTrack] = 0;
++    split_sync();
++    require(notes.empty() && split_router.active(), "Track change ended the mode or left notes");
++    require(split_release(54, nullptr) && split_release(66, nullptr), "Track change lost releases");
++    require(!split_press(0, 54, 100, nullptr) && !split_release(54, nullptr), "Instrument key was taken");
++    bytes[kSelectedTrack] = tape_track;
++    split_press(tape_track, 54, 100, nullptr);
++    split_release_all();
++    require(notes.empty() && split_router.active(), "Stop ended the mode or left notes");
++    require(split_release(54, nullptr), "Stop lost a release");
++    split_press(tape_track, 54, 100, nullptr);
++    // Stock project replacement clears its old table, then a new project's
++    // note may reuse the same destination. Cleanup must leave that note alone.
++    notes.clear();
++    notes.push_back({punch_track, 102, 1});
++    ++words[kProject];
++    const unsigned previous_ends = ends;
++    split_sync();
++    require(ends == previous_ends && notes.size() == 1, "Cleanup stopped a new project's note");
++    require(split_router.active(), "New project ended the mode");
++    require(split_release(54, nullptr), "Project change lost the old release");
++    notes.clear();
++    require(split_press(tape_track, 53, 100, nullptr) && split_release(53, nullptr) && notes.empty(),
++            "Notes in the new project were not ended");
++    // A note-off for a key the split never saw is left to stock.
++    require(!split_release(70, nullptr), "Unowned release was taken");
++    // Reject a destination already held by the same stock source.
++    notes.push_back({punch_track, 102, 1});
++    const unsigned before = starts;
++    require(split_press(tape_track, 54, 100, nullptr) && split_release(54, nullptr), "Collision escaped");
++    require(starts == before && notes.size() == 1, "Collision acquired another input's note");
++    notes.clear();
++
++    // Pick mode: Shift + minus, a Punch-in key, then the FX key.
++    const unsigned popups_before = popups;
++    require(shifted_key(minus_down, minus_up) && popups == popups_before && split_picking, "Pick mode did not open quietly");
++    // Tape keys choose layouts: the sixth Tape key is layout 6.
++    const unsigned writes_before = writes;
++    require(split_press(tape_track, 70, 100, nullptr) && last_popup == "layout 6" && notes.empty(),
++            "A Tape key did not choose a layout");
++    require(split_release(70, nullptr), "Layout key release escaped");
++    require(writes == writes_before + 1, "Layout choice was not saved");
++    require(split_press(tape_track, 55, 100, nullptr) && last_pitch() == 103 && split_pick_key == 2,
++            "Pick slot did not audition its FX");
++    require(split_release(55, nullptr) && notes.empty(), "Pick slot release was lost");
++    // FX 20 is the twentieth key, in the Tape half.
++    require(split_press(tape_track, 72, 100, nullptr) && last_pitch() == 120 && last_popup == "key 3 = fx 20",
++            "FX choice did not audition");
++    require(split_release(72, nullptr) && notes.empty(), "FX choice release was lost");
++    require(shifted_key(minus_down, minus_up) && last_popup == "fx+tape", "Pick mode did not close");
++    require(writes == writes_before + 2, "Closing pick mode did not save the pick");
++    require(split_press(tape_track, 55, 100, nullptr) && last_pitch() == 120, "Picked FX was not kept");
++    require(split_release(55, nullptr), "Picked key release was lost");
++    require(split_press(tape_track, 54, 100, nullptr) && last_pitch() == 102, "Pick changed another key");
++    split_release(54, nullptr);
++    {
++        SplitLayouts written = {};
++        require(files[split_layout_path].size() == sizeof written, "Saved file has the wrong size");
++        std::memcpy(&written, files[split_layout_path].data(), sizeof written);
++        require(split_layouts_valid(written) && written.current == 5 && written.fx[5][2] == 120 &&
++                written.fx[0][2] == 103 && written.fx[1][0] == 124, "Saved file does not hold the layouts");
++    }
++    // Layout 2 (loaded from the file) and back to layout 6.
++    shifted_key(minus_down, minus_up);
++    split_press(tape_track, 66, 100, nullptr);
++    split_release(66, nullptr);
++    require(last_popup == "layout 2", "Second Tape key is not layout 2");
++    shifted_key(minus_down, minus_up);
++    require(split_press(tape_track, 53, 100, nullptr) && last_pitch() == 124, "Layout from the file was not loaded");
++    split_release(53, nullptr);
++    shifted_key(minus_down, minus_up);
++    split_press(tape_track, 70, 100, nullptr);
++    split_release(70, nullptr);
++    shifted_key(minus_down, minus_up);
++    require(split_press(tape_track, 55, 100, nullptr) && last_pitch() == 120, "Layout 6 lost its pick");
++    split_release(55, nullptr);
++    // Leaving the Tape track closes pick mode; toggling off closes it too.
++    shifted_key(minus_down, minus_up);
++    bytes[kSelectedTrack] = 0;
++    split_sync();
++    bytes[kSelectedTrack] = tape_track;
++    require(split_press(tape_track, 53, 100, nullptr) && last_pitch() == 101, "Pick mode survived a track change");
++    split_release(53, nullptr);
++
++    // Header: the mode alone, or while Shift is held only the options.
++    {
++        char text[split_text_count][split_text_size];
++        auto same = [](const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; };
++        split_panel_texts(text);
++        require(same(text[split_text_centre], "fx+tape") && !text[split_text_minus][0] && !text[split_text_plus][0],
++                "Header does not show the mode alone");
++        shifted = true;
++        split_panel_texts(text);
++        shifted = false;
++        require(!text[split_text_centre][0] && same(text[split_text_minus], "pick fx") && same(text[split_text_plus], "off") && same(text[split_text_minus_sign], "-") && same(text[split_text_plus_sign], "+") &&
++                same(text[split_text_line], "|"), "Shift does not replace the mode with the options");
++        split_panel_texts(text);
++        require(!text[split_text_line][0], "The line shows without Shift");
++        split_picking = true;
++        split_pick_key = split_no_pick;
++        // A choice just made shows for 2 s, then the first step again.
++        split_confirm(14, false, "layout 3");
++        split_panel_texts(text);
++        require(same(text[split_text_centre], "layout 3") && !text[split_text_pick_fx][0], "A layout choice is not confirmed");
++        fake_us += 2000001;
++        split_pick_key = 1;
++        split_panel_texts(text);
++        require(same(text[split_text_centre], "key 2: choose fx"), "The second step does not ask to choose an FX");
++        split_pick_key = split_no_pick;
++        split_panel_texts(text);
++        require(!text[split_text_centre][0] && same(text[split_text_pick_fx], "fx key") && same(text[split_text_pick_or], "or") &&
++                same(text[split_text_pick_layout], "layout"), "Pick mode's first step is not split either side of or");
++        split_picking = false;
++    }
++    // Tape locks: hold a Tape key and turn a knob; the key keeps that value.
++    {
++        auto same = [](const char* a, const char* b) { while (*a && *a == *b) { ++a; ++b; } return *a == *b; };
++        words[tape_word(0)] = 7;
++        words[tape_word(1)] = 100;
++        words[tape_word(22)] = 30;
++        for (u32 w : {0u, 1u, 2u, 3u, 22u, 23u}) words[tape_data + 0x3864 + w * 4] = words[tape_word(w)];
++        live_sets = edit_sets = 0;
++        require(split_press(tape_track, 65, 100, nullptr) && last_pitch() == 69, "First Tape key did not play");
++        require(live_sets == 0 && edit_sets == 0, "A key without locks wrote values");
++        words[tape_word(1)] = 200;              // the speed knob turned while held
++        words[tape_word(22)] = 90;              // and the FX I send
++        split_tape_capture();
++        require(same(split_note_text, "key 1: fx I locked") && split_lock_mask(0) == 0x12, "Turns were not locked");
++        require(split_release(65, nullptr), "Tape key release lost");
++        require(words[tape_word(1)] == 100 && words[tape_word(22)] == 30 && edit_sets == 2,
++                "Release did not restore the knobs through stock's edit setter");
++        const u32 saved = writes;
++        require(files.count("/fat32/projects/.tape-punch-locks.oxy") && writes == saved, "Locks were not saved");
++        {
++            SplitLocks written;
++            const std::string& data = files["/fat32/projects/.tape-punch-locks.oxy"];
++            require(data.size() == sizeof written, "Lock file has the wrong size");
++            std::memcpy(&written, data.data(), sizeof written);
++            require(split_locks_valid(written) && written.mask[split_layouts.current][0] == 0x12 &&
++                    written.value[split_layouts.current][0][1] == 200, "Lock file does not hold the lock");
++        }
++        // The locked key plays with its values; another key over it plays the knobs'.
++        live_sets = edit_sets = 0;
++        split_press(tape_track, 65, 100, nullptr);
++        require(words[tape_word(1)] == 200 && words[tape_word(22)] == 90, "Locks not applied at the press");
++        require(stored(1) == 200 && stored(22) == 90, "The Tape page would not show the locked values");
++        split_note_frames = 0;
++        {
++            char text[split_text_count][split_text_size];
++            split_panel_texts(text);
++            require(same(text[split_text_centre], "key 1: speed fx I"), "Held key does not name its locks");
++        }
++        split_press(tape_track, 66, 100, nullptr);
++        require(words[tape_word(1)] == 100 && words[tape_word(22)] == 30, "Second key kept the first key's locks");
++        split_release(66, nullptr);
++        require(words[tape_word(1)] == 200, "First key's locks not back after the second let go");
++        split_release(65, nullptr);
++        require(words[tape_word(1)] == 100 && words[tape_word(22)] == 30 && edit_sets == 0,
++                "Release after playing did not restore through the live setter");
++        require(stored(1) == 100 && stored(22) == 30, "The Tape page would keep showing the locked values");
++        // MIDI Tape notes play the locks too.
++        split_midi_press(tape_track, 65, 100);
++        require(words[tape_word(1)] == 200, "MIDI Tape note ignored the lock");
++        split_midi_release(65);
++        require(words[tape_word(1)] == 100, "MIDI release did not restore");
++        // Recording: the restore never uses the edit setter (it would record a lock).
++        split_press(tape_track, 65, 100, nullptr);
++        words[tape_word(3)] = 5;
++        split_tape_capture();
++        bytes[kRecorder] = 1;
++        edit_sets = 0;
++        split_sync();
++        bytes[kRecorder] = 0;
++        require(edit_sets == 0 && words[tape_word(3)] == 0 && notes.empty(), "Recording restore used the edit setter");
++        require(split_release(65, nullptr), "Key-up after recording was not consumed");
++        // Shift latched while a Tape key is held: keys still play through the split.
++        require(!split_tape_holding(), "Holding reported with no Tape key down");
++        split_press(tape_track, 66, 100, nullptr);
++        require(split_tape_holding(), "A held Tape key was not reported");
++        split_shift_latched = true;
++        shifted = true;
++        require(split_press(tape_track, 53, 100, nullptr) && last_pitch() >= 101, "A key was not routed while Shift was latched");
++        split_release(53, nullptr);
++        shifted = false;
++        split_shift_latched = false;
++        split_release(66, nullptr);
++        require(!split_tape_holding(), "Holding outlived the Tape key");
++        // Shift + minus while holding a Tape key clears its locks, not pick mode.
++        split_press(tape_track, 65, 100, nullptr);
++        require(words[tape_word(3)] == 5, "Mix lock not applied");
++        shifted_key(minus_down, minus_up);
++        require(!split_picking && split_lock_mask(0) == 0 && words[tape_word(1)] == 100 && words[tape_word(3)] == 0,
++                "Shift + minus did not clear the held key's locks");
++        require(same(split_note_text, "key 1: locks cleared"), "Clear was not shown");
++        {
++            char text[split_text_count][split_text_size];
++            shifted = true;
++            split_panel_texts(text);
++            shifted = false;
++            require(same(text[split_text_minus], "clear") && !text[split_text_plus][0] && same(text[split_text_plus_sign], "+"),
++                    "Holding a Tape key still offers plus");
++        }
++        shifted_key(plus_down, plus_up);
++        require(split_router.active(), "Shift + plus switched the split off while a Tape key was held");
++        split_release(65, nullptr);
++        split_note_frames = 0;
++        // A new project: nothing is written back into it.
++        words[tape_word(1)] = 100;
++        split_press(tape_track, 65, 100, nullptr);
++        words[tape_word(1)] = 150;
++        split_tape_capture();
++        split_release(65, nullptr);
++        split_press(tape_track, 65, 100, nullptr);
++        live_sets = edit_sets = 0;
++        words[kProject] = words[kProject] + 1;
++        notes.clear();                          // stock empties its note table for a new project
++        split_sync();
++        require(live_sets == 0 && edit_sets == 0, "Old project's values written into a new one");
++        require(split_release(65, nullptr), "Key-up after the project change was not consumed");
++        split_project = words[kProject];
++        split_lock_mask(0) = 0;
++        split_note_frames = 0;
++        words[tape_word(1)] = 100;
++    }
++
++    // MIDI in follows the split on any page or track: 53-64 Punch-in (the
++    // current layout), 65-76 Tape with the Tape octave; others are stock's.
++    notes.clear();
++    words[kScreen] = 7;
++    bytes[kSelectedTrack] = 2;
++    split_sync();
++    require(split_midi_press(tape_track, 53, 100) && last_pitch() == 101, "MIDI 53 is not the first Punch-in key");
++    require(split_midi_press(tape_track, 65, 100) && last_pitch() == 69, "MIDI 65 is not the first 16th");
++    require(!split_midi_press(tape_track, 80, 100) && !split_midi_release(80), "MIDI outside the split was taken");
++    require(!split_midi_press(3, 55, 100) && !split_midi_release(55), "MIDI for another track was taken");
++    // A key and a MIDI note on the same pitch never share a slot.
++    bytes[kSelectedTrack] = tape_track;
++    words[kScreen] = 1;
++    require(split_press(tape_track, 53, 100, nullptr), "Key on a MIDI-held pitch was refused");
++    require(split_release(53, nullptr), "Key release on a MIDI-held pitch was lost");
++    // Leaving the Tape track ends held keys but not MIDI notes.
++    split_press(tape_track, 54, 100, nullptr);
++    bytes[kSelectedTrack] = 2;
++    split_sync();
++    require(notes.size() == 2, "Track change ended MIDI notes or kept a key");
++    require(split_release(54, nullptr), "Track change lost a key release");
++    require(split_midi_release(53) && split_midi_release(65) && notes.empty(), "MIDI releases left notes");
++    tape_octave = 2;
++    require(split_midi_press(tape_track, 65, 100) && last_pitch() == 93, "MIDI Tape ignored the Tape octave");
++    split_midi_release(65);
++    tape_octave = 0;
++    // Recording: MIDI is stock's, as keys are.
++    bytes[kRecorder] = 1;
++    require(!split_midi_press(tape_track, 53, 100) && !split_midi_release(53), "MIDI was taken while recording");
++    bytes[kRecorder] = 0;
++    split_sync();
++    bytes[kSelectedTrack] = tape_track;
++    require(notes.empty(), "MIDI checks left notes");
++
++    // Shift + plus switches it off; keys go back to stock Tape.
++    require(shifted_key(plus_down, plus_up) && !split_router.active() && last_popup == "tape", "Split did not switch off");
++    require(!split_press(tape_track, 53, 100, nullptr) && !split_release(53, nullptr), "Split off still took keys");
++    require(!split_midi_press(tape_track, 53, 100) && !split_midi_release(53), "Split off still took MIDI");
++    std::puts("PASS: stock adapter routing, octaves, latching, picks, collisions and project changes");
++}
+diff --git a/tests/test_split_keyboard.py b/tests/test_split_keyboard.py
+new file mode 100644
+index 00000000..36a0caff
+--- /dev/null
++++ b/tests/test_split_keyboard.py
+@@ -0,0 +1,26 @@
++"""Host regression checks for simultaneous Tape and Punch-in key ownership."""
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++from tooling.pipeline import ROOT
++
++
++class SplitKeyboard(unittest.TestCase):
++    def test_physical_keys_keep_balanced_routes(self):
++        with tempfile.TemporaryDirectory() as folder:
++            binary = Path(folder) / 'split-keyboard'
++            subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror',
++                            '-I', str(ROOT / 'sdk/include'),
++                            str(ROOT / 'tests/fixtures/split_keyboard.cpp'),
++                            '-o', str(binary)], check=True)
++            subprocess.run([str(binary)], check=True)
++
++    def test_stock_adapter_routes_to_both_tracks(self):
++        with tempfile.TemporaryDirectory() as folder:
++            binary = Path(folder) / 'split-adapter'
++            subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror',
++                            '-I', str(ROOT / 'sdk/include'),
++                            str(ROOT / 'tests/fixtures/split_keyboard_stock.cpp'),
++                            '-o', str(binary)], check=True)
++            subprocess.run([str(binary)], check=True)
+diff --git a/tooling/adapters.py b/tooling/adapters.py
+index 59149af3..82e8dd13 100644
+--- a/tooling/adapters.py
++++ b/tooling/adapters.py
+@@ -1082,12 +1082,16 @@ def generate_registration_stock(directory):
+     return expand('registration_stock.cpp.in', RELOCATED, Path(directory) / 'registration_stock.cpp')
+ 
+ 
+-def generate_screen_order(directory, *, input_overlay=False):
+-    """The compositor traversal over the relocated screen slots."""
++def generate_screen_order(directory, *, input_overlay=False, keyboard_split=False):
++    """The compositor traversal over the relocated screen slots; with `keyboard_split`, an extension
++    declaring keyboard_split draws the Tape keyboard split's header over the page (split_keyboard_stock.hpp)."""
+     values = dict(RELOCATED, INPUT_FRAME_DECLARATION='', INPUT_FRAME_CALL='')
+     if input_overlay:
+         values['INPUT_FRAME_DECLARATION'] = 'void sdk_input_monitor_frame(opxy::u32, opxy::u32) __asm__("sdk_input_monitor_frame");\n'
+         values['INPUT_FRAME_CALL'] = '    if (cursor->page == 0 || (cursor->page == 63 && selected == 63)) sdk_input_monitor_frame(cursor->page, selected);\n'
++    if keyboard_split:
++        values['INPUT_FRAME_DECLARATION'] += 'void sdk_split_frame(opxy::u32, opxy::u32) __asm__("sdk_split_frame");\n'
++        values['INPUT_FRAME_CALL'] += '    if (cursor->page == selected) sdk_split_frame(cursor->page, selected);\n'
+     return expand('screen_order.cpp.in', values, Path(directory) / 'screen_order.cpp')
+ 
+ 
+diff --git a/tooling/extensions.py b/tooling/extensions.py
+index d281daf5..ced22933 100644
+--- a/tooling/extensions.py
++++ b/tooling/extensions.py
+@@ -227,6 +227,7 @@ class Extension:
+     live_input: bool = False
+     live_input_controls: bool = False
+     motion: bool = False
++    keyboard_split: bool = False  # owns the Tape keyboard split (opxy/split_keyboard.hpp)
+ 
+     @property
+     def master_filter(self):
+@@ -253,9 +254,9 @@ def extension_at(folder):
+     keys = {'id', 'claims', 'actions', 'name', 'description'}
+     require(isinstance(data, dict) and
+             keys <= set(data) <= keys | {'note', 'master_filter', 'master_processor', 'drumline_page', 'sample_studio', 'capabilities',
+-                                    'settings', 'live_input', 'motion'},
++                                    'settings', 'live_input', 'motion', 'keyboard_split'},
+             f'{root}: extension.json fields are id, name, description, claims, actions and optional note, '
+-            'master_processor, drumline_page, sample_studio, capabilities, settings, live_input and motion')
++            'master_processor, drumline_page, sample_studio, capabilities, settings, live_input, motion and keyboard_split')
+     name = data['id']
+     input_spec = data.get('live_input')
+     input_controls = isinstance(input_spec, dict) and input_spec == {'controls': True} and input_spec['controls'] is True
+@@ -263,6 +264,9 @@ def extension_at(folder):
+             'live_input must be true or declare controls: true')
+     motion = data.get('motion') is True
+     require('motion' not in data or motion and linked, 'motion must be true and requires extension.cpp')
++    keyboard_split = data.get('keyboard_split') is True
++    require('keyboard_split' not in data or keyboard_split and linked,
++            'keyboard_split must be true and requires extension.cpp')
+     require(isinstance(name, str) and NAME.fullmatch(name) and name not in RESERVED, f'{root}: invalid extension id')
+     for key in TEXT_LIMITS:
+         require(key not in data or (isinstance(data[key], str) and 0 < len(data[key]) <= TEXT_LIMITS[key]),
+@@ -350,7 +354,7 @@ def extension_at(folder):
+     return Extension(name, root, tuple(data['claims']), tuple(data['actions']),
+                      {k: data[k] for k in TEXT_LIMITS if k in data}, master_filter, drumline_page,
+                      sample_studio, tuple(declared), linked, dict(settings),
+-                     input_spec is True or input_controls, input_controls, motion)
++                     input_spec is True or input_controls, input_controls, motion, keyboard_split)
+ 
+ 
+ def drumline_page_of(name, value):
+diff --git a/tooling/native.py b/tooling/native.py
+index b690089c..07a8a615 100644
+--- a/tooling/native.py
++++ b/tooling/native.py
+@@ -1951,7 +1951,8 @@ def sdk_unit_source(machines, defines, headers, services, version, chosen_source
+             return extension_cxx(extensions.generate_collection(folder, members, control='control' in services,
+                                                                  samples='samples' in services, input_features=input_features))
+         if step == 'screen_order':
+-            return cxx(generate_screen_order(folder, input_overlay=overlay))
++            return cxx(generate_screen_order(folder, input_overlay=overlay, keyboard_split=any(
++                getattr(e, 'keyboard_split', False) for e in linked_extensions(machines))))
+         if step == 'registration_stock':
+             return cxx(generate_registration_stock(folder))
+         if step in PLAIN_SOURCES:  # divide, memory: a unit capability may choose their source
+@@ -2643,6 +2644,13 @@ def prepare_assets(catalog, profile, machines):
+             require(SAMPLE_STUDIO_ASSET not in outputs, 'Display asset collision: ' + SAMPLE_STUDIO_ASSET)
+             outputs[SAMPLE_STUDIO_ASSET] = read(e.root / extensions.SAMPLE_STUDIO_ARTWORK)
+             owners[SAMPLE_STUDIO_ASSET] = 'Extension ' + e.id
++    if any(getattr(e, 'keyboard_split', False) for e in linked_extensions(machines)):
++        # The Tape keyboard split's artwork (split_keyboard_stock.hpp, sdk_split_frame).
++        for name in ('split_header.svg', 'split_pick.svg'):
++            path = 'content/display/' + name
++            require(path not in outputs, 'Display asset collision: ' + path)
++            outputs[path] = extensions.validate_master_artwork(ROOT / TEMPLATES / name)
++            owners[path] = 'Tape keyboard split'
+     # Stock's own content is never replaced (tooling.stock_content). The menu file is the
+     # one stock file a build writes: stock's, extended.
+     for path, owner in owners.items():
+-- 
+2.50.1 (Apple Git-155)
+

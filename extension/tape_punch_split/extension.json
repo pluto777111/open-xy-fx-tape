@@ -1,0 +1,8 @@
+{
+  "id": "tape_punch_split",
+  "name": "fx+tape",
+  "description": "Split the Tape keyboard between Punch-in FX and Tape keys. Toggle with Shift and plus on the Tape page.",
+  "claims": [],
+  "actions": [],
+  "keyboard_split": true
+}
