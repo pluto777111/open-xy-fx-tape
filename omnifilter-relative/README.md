@@ -1,6 +1,6 @@
 # Omnifilter Relative for OP–XY
 
-Open **Aux 4 → CV** (track 12), then choose **Omnifilter Rel** and its **Neutral** preset. On **M1**, the four encoders control cutoff, resonance, attack, and release. Every **0%** leaves the track's own value in place. Each turn moves from that track's own current value toward the corresponding end of its range. Positive release lengthens the release time. The track's envelope and filter settings determine how audible the movement is.
+Open **Aux 4 → CV** (track 12). Press **Shift + M1** to choose **Omnifilter Rel**. Hold **Shift** and press **track 4** on the Aux page to open presets, then choose **Neutral**. On **M1**, the four encoders control cutoff, resonance, attack, and release. Every **0%** leaves the track's own value in place. Each turn moves from that track's own current value toward the corresponding end of its range. Positive release lengthens the release time. The track's envelope and filter settings determine how audible the movement is.
 
 - Press **M2** to select tracks **1–4**, or **M3** for tracks **5–8**.
 - Click the four encoders in order to toggle those tracks. Clockwise enables the corresponding track. Counterclockwise disables it.
