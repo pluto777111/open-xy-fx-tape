@@ -2294,10 +2294,10 @@ index 0000000..e747754
 +}
 diff --git a/sdk/platform/opxy-1.2.1/split_header.svg b/sdk/platform/opxy-1.2.1/split_header.svg
 new file mode 100644
-index 0000000..a6c2cdf
+index 0000000..4021e50
 --- /dev/null
 +++ b/sdk/platform/opxy-1.2.1/split_header.svg
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,38 @@
 +<svg xmlns="http://www.w3.org/2000/svg" width="480" height="222" viewBox="0 0 480 222">
 +  <text id="split_title" transform="matrix(0.4492 0 0 0.4492 222 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
 +  <text id="split_minus" transform="matrix(0.4492 0 0 0.4492 156 191)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
@@ -2332,13 +2332,16 @@ index 0000000..a6c2cdf
 +  <rect id="l10" x="245.5" y="206" width="4" height="3" fill="#B4B4B4"/>
 +  <rect id="s11" x="250.5" y="206" width="4" height="3" fill="#3C3C3C"/>
 +  <rect id="l11" x="250.5" y="206" width="4" height="3" fill="#B4B4B4"/>
++  <text id="split_routing_hint" transform="matrix(0.36 0 0 0.36 12 20)" font-family="UniversNextPro-Light" font-size="24px" fill="#8C8C8C"> </text>
++  <text id="split_target_title" transform="matrix(0.40 0 0 0.40 240 177)" font-family="UniversNextPro-Light" font-size="24px" fill="#E6E6E6"> </text>
++  <text id="split_target_values" transform="matrix(0.36 0 0 0.36 240 194)" font-family="UniversNextPro-Light" font-size="24px" fill="#8C8C8C"> </text>
 +</svg>
 diff --git a/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp b/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp
 new file mode 100644
-index 0000000..11eeea7
+index 0000000..f6d52d6
 --- /dev/null
 +++ b/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp
-@@ -0,0 +1,1391 @@
+@@ -0,0 +1,1421 @@
 +#pragma once
 +#include "../split_keyboard_router.hpp"
 +#include "../split_fx_routing.hpp"
@@ -3203,6 +3206,14 @@ index 0000000..11eeea7
 +    return false;
 +}
 +
++// Offsets from F of the physical black keys labelled 1 through 8.
++u32 split_numbered_track(u32 position) {
++    constexpr u8 numbered[] = {1, 3, 5, 8, 10, 13, 15, 17};
++    for (u32 track = 0; track < split_keyboard::perf::track_count; ++track)
++        if (numbered[track] == position) return track;
++    return split_keyboard::perf::track_count;
++}
++
 +// Pick mode: the first press chooses a Punch-in key of the split, the second
 +// chooses its FX by position (FX n is the Punch-in page's key n). Both play
 +// what they choose until released.
@@ -3212,22 +3223,21 @@ index 0000000..11eeea7
 +    char text[40];
 +    if (split_picker != SplitPicker::effects) {
 +        split_router.claim(pitch);
-+        if (position >= split_keyboard::perf::track_count) return true;
++        const u32 track = split_numbered_track(position);
++        if (track >= split_keyboard::perf::track_count) return true;
 +        if (split_picker == SplitPicker::roles) {
-+            auto& value = split_routes.roles[position];
++            auto& value = split_routes.roles[track];
 +            value = static_cast<u8>((value + 1) % 3);
 +            const char* const roles[] = {"Auto", "Drums", "Tonal"};
-+            split_append(split_append(split_append(split_append(text, "track "), position + 1), " "), roles[value]);
++            split_append(split_append(split_append(split_append(text, "track "), track + 1), " "), roles[value]);
++            split_popup(text);
 +        } else {
 +            auto& mask = split_routes.targets[split_layouts.current][split_fx_slot(split_pick_key)];
 +            mask = mask == split_keyboard::native_targets
-+                ? static_cast<u16>(1u << position) : static_cast<u16>(mask ^ (1u << position));
++                ? static_cast<u16>(1u << track) : static_cast<u16>(mask ^ (1u << track));
 +            split_apply_layout();
-+            split_append(split_append(split_append(text, "track "), position + 1),
-+                         mask & (1u << position) ? " on" : " off");
 +        }
 +        split_routes_dirty = true;
-+        split_popup(text);
 +        return true;
 +    }
 +    if (split_pick_key == split_no_pick) {
@@ -3431,10 +3441,13 @@ index 0000000..11eeea7
 +// the centre. Nothing of stock's is covered.
 +enum SplitPanelText { split_text_centre, split_text_minus, split_text_plus, split_text_line,
 +                      split_text_minus_sign, split_text_plus_sign,
-+                      split_text_pick_fx, split_text_pick_or, split_text_pick_layout, split_text_count };
++                      split_text_pick_fx, split_text_pick_or, split_text_pick_layout,
++                      split_text_routing_hint, split_text_target_title, split_text_target_values,
++                      split_text_count };
 +const char* const split_panel_ids[split_text_count] = {"split_title", "split_minus", "split_plus", "split_line",
 +                                                       "split_minus_sign", "split_plus_sign",
-+                                                       "split_pick_fx", "split_pick_or", "split_pick_layout"};
++                                                       "split_pick_fx", "split_pick_or", "split_pick_layout",
++                                                       "split_routing_hint", "split_target_title", "split_target_values"};
 +// Two placements. On the Tape page (aux tab 0, M1): the mode centred under
 +// stock's strip, mirroring the tape icon above it (tape.svg: reels centred
 +// at y 40, strip 80-145, so the text's centre sits 40 below the strip); while
@@ -3444,7 +3457,7 @@ index 0000000..11eeea7
 +// halfway between its sign and the line. On Tape's other pages, whose
 +// graphics fill the middle: the same, smaller, in the bottom-left corner.
 +// Anchors are stock's (0 start, 1 middle, 2 end at +96).
-+struct SplitPlacement { u32 anchor[split_text_count]; opxy::i32 x[split_text_count], scale, baseline; };
++struct SplitPlacement { u32 anchor[split_text_routing_hint]; opxy::i32 x[split_text_routing_hint], scale, baseline; };
 +const SplitPlacement split_placements[2] = {
 +    // mode, minus choice, plus choice, line, minus sign, plus sign, then pick
 +    // mode's first step: "fx key" and "layout" centred halfway between the
@@ -3548,11 +3561,13 @@ index 0000000..11eeea7
 +    if (split_picking && split_picker == SplitPicker::targets && split_pick_key != split_no_pick) {
 +        const Binding binding = split_router.key(split_pick_key);
 +        const u16 mask = split_routes.targets[split_layouts.current][split_fx_slot(split_pick_key)];
-+        split_append(out, split_global_effect(binding) ? "master fx" : "targets: keys 1-8");
-+        char* targets = text[split_text_pick_layout];
++        split_append(text[split_text_target_title], split_global_effect(binding) ? "MASTER FX" : "Targets, Keys 1 to 8");
++        char* targets = text[split_text_target_values];
 +        if (mask == split_keyboard::native_targets) split_append(targets, "default");
-+        else for (u32 i = 0; i < 8; ++i)
++        else for (u32 i = 0; i < split_keyboard::perf::track_count; ++i) {
++            if (i) targets = split_append(targets, " ");
 +            targets = mask & (1u << i) ? split_append(targets, i + 1) : split_append(targets, "-");
++        }
 +        return;
 +    }
 +    if (split_picking && split_pick_key == split_no_pick && split_confirming(split_now())) {
@@ -3567,6 +3582,7 @@ index 0000000..11eeea7
 +            out = split_append(out, "key ");
 +            out = split_append(out, split_pick_key + 1u);
 +            split_append(out, ": choose fx");
++            split_append(text[split_text_routing_hint], "M2 Track Routing");
 +            char* range = split_append(text[split_text_pick_layout], split_catalog_base + 1);
 +            split_append(split_append(range, "-"), split_catalog_base + 24);
 +        }
@@ -3636,8 +3652,17 @@ index 0000000..11eeea7
 +        split_panel_bound = true;
 +        for (u32 n = 0; n < split_text_count; ++n) {
 +            void* node = find_node(&split_panel, split_panel_ids[n]);
-+            if (!node || *static_cast<const u32*>(node) != 0x840c5158u) { split_panel_bound = false; continue; }
++            if (!node || *static_cast<const u32*>(node) != 0x840c5158u) {
++                if (n < split_text_routing_hint) split_panel_bound = false;
++                continue;
++            }
 +            split_panel_nodes[n] = node;
++            if (n == split_text_target_title || n == split_text_target_values) {
++                // These leaves keep their own size and baseline from the SVG.
++                auto* bytes = static_cast<unsigned char*>(node);
++                *reinterpret_cast<u32*>(bytes + 88) &= 0xffff0000u;
++                *reinterpret_cast<u32*>(bytes + 96) = 1;
++            }
 +        }
 +        split_slots_bound = true;
 +        for (u32 n = 0; n < split_layout_count; ++n) {
@@ -3656,7 +3681,7 @@ index 0000000..11eeea7
 +        static constexpr SplitPlacement grain_placement = {
 +            {1, 1, 1, 1, 1, 1, 1, 1, 1}, {240, 60, 180, 300, 420, 240, 240, 240, 240}, 460, 207};
 +        const SplitPlacement& at = grain ? grain_placement : split_placements[placement];
-+        for (u32 n = 0; n < split_text_count; ++n) {
++        for (u32 n = 0; n < split_text_routing_hint; ++n) {
 +            unsigned char* bytes = static_cast<unsigned char*>(split_panel_nodes[n]);
 +            *reinterpret_cast<u32*>(bytes + 88) &= 0xffff0000u;
 +            *reinterpret_cast<u32*>(bytes + 96) = at.anchor[n];
@@ -3667,7 +3692,8 @@ index 0000000..11eeea7
 +    // The layout grid (2 x 6 under the line, layout 1 top left) on the Tape
 +    // page while the split is on, whatever the line shows.
 +    if (split_panel_bound && split_slots_bound) {
-+        const bool grid = placement == 0 && split_router.active();
++        const bool grid = placement == 0 && split_router.active() &&
++            !(split_picking && split_picker == SplitPicker::targets);
 +        for (u32 n = 0; n < split_layout_count; ++n) {
 +            split_key_show(split_slot_box[n], grid);
 +            split_key_show(split_slot_lit[n], grid && n == split_layouts.current);
@@ -3696,7 +3722,13 @@ index 0000000..11eeea7
 +        split_append(split_append(split_append(text[split_text_line], "size "), grain_values[2]), "%");
 +        split_append(split_append(split_append(text[split_text_minus_sign], "level "), grain_values[3]), "%");
 +    }
++    // Older header artwork can still show targets in the original text leaves.
++    if (!split_panel_nodes[split_text_target_title] && text[split_text_target_title][0])
++        split_append(text[split_text_centre], text[split_text_target_title]);
++    if (!split_panel_nodes[split_text_target_values] && text[split_text_target_values][0])
++        split_append(text[split_text_pick_layout], text[split_text_target_values]);
 +    for (u32 n = 0; n < split_text_count; ++n) {
++        if (!split_panel_nodes[n]) continue;
 +        u32 i = 0;
 +        while (text[n][i] && text[n][i] == split_panel_shown[n][i]) ++i;
 +        if (split_panel_text_set && text[n][i] == split_panel_shown[n][i]) continue;
@@ -3706,7 +3738,8 @@ index 0000000..11eeea7
 +    }
 +    split_panel_text_set = true;
 +    // The keyboards first, so the words read over them; only where they fit.
-+    if (placement == 0 && split_picking && !shift_held() && !split_note_frames && !split_keys_failed) {
++    if (placement == 0 && split_picking && split_picker == SplitPicker::effects &&
++        !shift_held() && !split_note_frames && !split_keys_failed) {
 +        if (!split_keys_constructed) {
 +            stock<void(SplitPanel*, u32, const char*)>(0x8d520844)(&split_keys, 0, "split_pick.svg");
 +            split_keys.vtable = &split_panel_methods;
@@ -4322,10 +4355,10 @@ index 0000000..6f00717
 +}
 diff --git a/tests/fixtures/split_keyboard_stock.cpp b/tests/fixtures/split_keyboard_stock.cpp
 new file mode 100644
-index 0000000..a99e26a
+index 0000000..c2453f0
 --- /dev/null
 +++ b/tests/fixtures/split_keyboard_stock.cpp
-@@ -0,0 +1,566 @@
+@@ -0,0 +1,578 @@
 +#include <opxy/extension.hpp>
 +#include <opxy/types.hpp>
 +#include <cstdio>
@@ -4857,13 +4890,25 @@ index 0000000..a99e26a
 +    button(extensions::keys::minus);
 +    require(split_catalog_base == 12, "Could not go down an FX octave");
 +    button(extensions::keys::plus);
++    char labels[split_text_count][split_text_size];
++    split_panel_texts(labels);
++    require(std::string(labels[split_text_routing_hint]) == "M2 Track Routing", "Selected FX is missing the routing hint");
 +    button(7);
-+    key(54);
-+    key(57);
++    key(53); // F is unnumbered and cannot select track 1.
++    require(split_routes.targets[split_layouts.current][0] == native_targets, "An unnumbered key edited routing");
++    key(56); // G-sharp is physical key 2.
++    key(63); // D-sharp is physical key 5.
++    split_panel_texts(labels);
++    require(std::string(labels[split_text_target_title]) == "Targets, Keys 1 to 8", "Targets title missing");
++    require(std::string(labels[split_text_target_values]) == "- 2 - - 5 - - -", "Target labels lost physical key numbers");
++    require(!labels[split_text_routing_hint][0], "FX picker hint leaked into Targets");
++    const u32 numbered[] = {1, 3, 5, 8, 10, 13, 15, 17};
++    for (u32 track = 0; track < 8; ++track)
++        require(split_numbered_track(numbered[track]) == track, "A physical key number addresses the wrong track");
 +    button(8);
-+    key(54);
-+    key(57);
-+    key(57);
++    key(56);
++    key(63);
++    key(63);
 +    button(6);
 +    key(75);
 +    require(!starts_routed.empty() && starts_routed.back().pitch == 22 &&
