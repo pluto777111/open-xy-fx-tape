@@ -21,6 +21,22 @@ The custom catalogue includes **Step Loop, Stereo Bounce, and Filter Throw** in 
 
 Stock calls are preserved for regular instrument Punch-in controls. The fx+tape keys are intended for live performance, and their custom assignments do not write events to the stock Punch-in sequencer. USB backing can be edited on the Tape side when the separate USB Tape route is present in your build. [USB Monitor and Tape Send](https://github.com/pluto777111/opxy-tape-usb-monitor)
 
+## Test Stereo Bounce on track 2
+
+1. Start a loop with a sound on instrument track 2 and a different sound on another track. Use headphones or stereo speakers.
+2. In **Aux 6 → Tape**, turn on fx+tape with **Shift + plus** if needed. Press **Shift + minus** to open the picker and tap the **leftmost FX-side key**. That's the performance key you're assigning.
+3. Press **M2**, then **M4** to reset any saved targets on that key. Tap the physical key labelled **2** (the first **F♯**). The Targets row should show **2** with a dash in every other position.
+4. Press **M1** and tap **plus** until the catalogue shows **25–48**. Tap the **second piano key from the right** (upper **D♯**). This assigns **FX 47, Stereo Bounce**, to the performance key from step 2.
+5. Press **Shift + minus** to save and go back to Tape. Hold that leftmost FX-side key. Track 2 should move left and right while the other track stays put. Release the key to restore track 2's pan.
+
+With **25–48** displayed, these are the last three assignments on the physical keyboard.
+
+| Effect | Number | Source key |
+| --- | --- | --- |
+| Step Loop | 46 | Upper D, third from the right |
+| Stereo Bounce | 47 | Upper D♯, second from the right |
+| Filter Throw | 48 | Upper E, rightmost |
+
 ## Build the standalone package
 
 You need Git, Python 3.11 or newer, and your own stock OP–XY OS **1.2.1** `os.ldr`. Clone this package and the pinned Open-XY **0.0.8** SDK into sibling directories. Store your stock image and build output outside the checkouts.
