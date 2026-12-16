@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "id": "omnifilterrel",
+  "name": "Omnifilter Rel",
+  "parameters": [
+    {
+      "id": "cutoff",
+      "label": "Cutoff",
+      "default": 0.5,
+      "mapping": {
+        "kind": "linear",
+        "minimum": -1,
+        "maximum": 1
+      },
+      "display": "bipolar"
+    },
+    {
+      "id": "resonance",
+      "label": "Reso",
+      "default": 0.5,
+      "mapping": {
+        "kind": "linear",
+        "minimum": -1,
+        "maximum": 1
+      },
+      "display": "bipolar"
+    },
+    {
+      "id": "attack",
+      "label": "Attack",
+      "default": 0.5,
+      "mapping": {
+        "kind": "linear",
+        "minimum": -1,
+        "maximum": 1
+      },
+      "display": "bipolar"
+    },
+    {
+      "id": "release",
+      "label": "Release",
+      "default": 0.5,
+      "mapping": {
+        "kind": "linear",
+        "minimum": -1,
+        "maximum": 1
+      },
+      "display": "bipolar"
+    }
+  ],
+  "presets": {
+    "neutral": {
+      "cutoff": 0.5,
+      "resonance": 0.5,
+      "attack": 0.5,
+      "release": 0.5
+    }
+  },
+  "resources": {
+    "voiceBytes": 4,
+    "voiceAlignment": 4,
+    "voiceCapacity": 1,
+    "sharedBytes": 0,
+    "outputPeakQ31": 1073741824,
+    "display": {
+      "stateBytes": 4,
+      "stateAlignment": 4,
+      "paths": 0,
+      "points": 0,
+      "nodes": 1,
+      "texts": 1,
+      "palette": 1
+    },
+    "trackControl": {
+      "stateBytes": 4,
+      "stateAlignment": 4,
+      "unique": true,
+      "aux": [
+        12
+      ],
+      "sharedLfo": true,
+      "savedBytes": 2
+    }
+  }
+}

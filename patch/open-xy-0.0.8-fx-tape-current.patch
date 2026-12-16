@@ -745,7 +745,7 @@ index 507fcab..3eeaf8c 100644
      // The authenticated span includes stock's following R0 = queue address.
 diff --git a/sdk/platform/opxy-1.2.1/punch_bank.hpp b/sdk/platform/opxy-1.2.1/punch_bank.hpp
 new file mode 100644
-index 0000000..0e90ac1
+index 0000000..32eea6f
 --- /dev/null
 +++ b/sdk/platform/opxy-1.2.1/punch_bank.hpp
 @@ -0,0 +1,133 @@
@@ -756,7 +756,7 @@ index 0000000..0e90ac1
 +#include <opxy/punch.hpp>
 +
 +namespace opxy { namespace punch_bank {
-+const u32 kKeys = 24, kTracks = 8;
++const u32 kKeys = 25, kTracks = 8;
 +// Stock's punch-in notes: the drum octave's keys from F at 101..112, the
 +// melodic octave's at 113..124. In the second bank they are keys 0..11 (low
 +// octave) and 12..23 (high octave), each with its own effect.
@@ -884,10 +884,10 @@ index 0000000..0e90ac1
 +}}
 diff --git a/sdk/platform/opxy-1.2.1/punch_example.cpp b/sdk/platform/opxy-1.2.1/punch_example.cpp
 new file mode 100644
-index 0000000..b1d4efa
+index 0000000..f9e183a
 --- /dev/null
 +++ b/sdk/platform/opxy-1.2.1/punch_example.cpp
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,491 @@
 +// Punch-in effects stock doesn't have, built on opxy/punch.hpp. Each plays on
 +// its key on page 2 of the punch-in track (shift turns it on and off). Low
 +// octave (the drum side):
@@ -1331,6 +1331,15 @@ index 0000000..b1d4efa
 +}
 +
 +const Effect step_loop_effect{21, nullptr, nullptr, step_loop, nullptr};
++void omni_sweep(const Context& context, const Overrides& overrides) {
++    if (!context.turn) return;
++    const i32 own = overrides.live(parameter_cutoff);
++    const i32 edge = context.turn < 0 ? 0 : kFull;
++    const i32 amount = context.turn < 0 ? -context.turn : context.turn;
++    overrides.set(parameter_cutoff, intensity_line(own, edge, amount, 1000));
++}
++
++const Effect omni_sweep_effect{24, omni_sweep, nullptr, nullptr, nullptr};
 +const Effect stereo_bounce_effect{22, stereo_bounce, nullptr, nullptr, nullptr};
 +const Effect filter_throw_effect{23, filter_throw, nullptr, nullptr, nullptr};
 +
@@ -1368,7 +1377,7 @@ index 0000000..b1d4efa
 +    &ratchet_effect, &squash_effect, &echo_effect, &sweep_effect, &clip_effect, &gain_effect,
 +    &volume_melodic_effect, &lowpass_melodic_effect, &highpass_melodic_effect, &gate_effect, &roll_effect,
 +    &kill_effect, &wah_effect, &accent_effect, &octave_effect,
-+    &step_loop_effect, &stereo_bounce_effect, &filter_throw_effect};
++    &step_loop_effect, &stereo_bounce_effect, &filter_throw_effect, &omni_sweep_effect};
 +extern "C" const u32 sdk_punch_effect_count = sizeof sdk_punch_effects / sizeof sdk_punch_effects[0];
 diff --git a/sdk/platform/opxy-1.2.1/punch_example/animations.hpp b/sdk/platform/opxy-1.2.1/punch_example/animations.hpp
 new file mode 100644
@@ -1866,10 +1875,10 @@ index 0000000..c3e052b
 +.size sdk_split_encoder_hook, .-sdk_split_encoder_hook
 diff --git a/sdk/platform/opxy-1.2.1/split_fx.cpp b/sdk/platform/opxy-1.2.1/split_fx.cpp
 new file mode 100644
-index 0000000..e747754
+index 0000000..737d43d
 --- /dev/null
 +++ b/sdk/platform/opxy-1.2.1/split_fx.cpp
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,431 @@
 +#include <opxy/punch.hpp>
 +#include "punch_bank.hpp"
 +#include "../split_fx_routing.hpp"
@@ -1916,7 +1925,7 @@ index 0000000..e747754
 +using namespace opxy::split_keyboard;
 +perf::Active active;
 +constexpr i32 kKnobFull = 0x7fffffff;
-+i32 knob;
++i32 knob, centered_knob;
 +u32 callback_mask;
 +bool performance_enabled;
 +const u8* roles;
@@ -2019,7 +2028,7 @@ index 0000000..e747754
 +    callback_mask = selected;
 +    const bool changed = bank::run(callback_mask, sdk_punch_effects, sdk_punch_effect_count,
 +        engaged[kind][track], track, drum(track), word(kTicks96), effective_bend(bend),
-+        kind == 0 ? &tick_led : nullptr, call, knob_bend(), knob / (kKnobFull / 1000));
++        kind == 0 ? &tick_led : nullptr, call, knob_bend(), centered_knob / (kKnobFull / 1000));
 +    callback_mask = before;
 +    return changed;
 +}
@@ -2050,20 +2059,29 @@ index 0000000..e747754
 +
 +namespace opxy { namespace split_keyboard {
 +bool split_fx_start(Binding b) {
-+    const u8 mask = b.targets != native_targets ? static_cast<u8>(b.targets) : default_targets(b.pitch);
++    const u16 targets = perf::routed_targets(b.pitch, b.targets);
++    const u8 mask = targets != native_targets ? static_cast<u8>(targets) : default_targets(b.pitch);
 +    const u32 key = b.pitch < punch_first_pitch ? b.pitch : b.pitch - punch_first_pitch;
 +    const u32 index = bank::effect_index(sdk_punch_effects, sdk_punch_effect_count, key);
 +    const u32 release = b.pitch < punch_first_pitch && index < sdk_punch_effect_count
 +        ? sdk_punch_effects[index]->release : 0;
 +    return active.start(b.pitch, b.targets, static_cast<u8>(mask), release);
 +}
-+void split_fx_end(Binding b) { active.end(b.pitch, b.targets, word(kTicks96)); }
++void split_fx_end(Binding b) {
++    active.end(b.pitch, b.targets, word(kTicks96));
++    if (b.pitch == perf::omni_sweep && !active.holds(b.pitch)) centered_knob = 0;
++}
 +void split_fx_enable(bool enabled, const u8* track_roles) {
 +    performance_enabled = enabled;
 +    roles = track_roles;
 +    if (!enabled) split_fx_clear();
 +}
 +void split_fx_intensity(i32 change) {
++    if (active.holds(perf::omni_sweep)) {
++        const i64 next = static_cast<i64>(centered_knob) + change;
++        centered_knob = next > kKnobFull ? kKnobFull : next < -kKnobFull ? -kKnobFull : static_cast<i32>(next);
++        return;
++    }
 +    if (change > 0 && knob > static_cast<i32>(kKnobFull) - change) knob = kKnobFull;
 +    else if (change < -knob) knob = 0;
 +    else knob += change;
@@ -2206,7 +2224,7 @@ index 0000000..e747754
 +    for (auto& note : pending) note.waiting = 0;
 +    pending_count = 0;
 +    for (auto& pass : engaged) for (u32& value : pass) value = 0;
-+    knob = 0;
++    knob = centered_knob = 0;
 +    master_set = 0;
 +    if (restore) {
 +        master_apply();
@@ -2338,10 +2356,10 @@ index 0000000..4021e50
 +</svg>
 diff --git a/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp b/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp
 new file mode 100644
-index 0000000..f6d52d6
+index 0000000..86f5941
 --- /dev/null
 +++ b/sdk/platform/opxy-1.2.1/split_keyboard_stock.hpp
-@@ -0,0 +1,1421 @@
+@@ -0,0 +1,1444 @@
 +#pragma once
 +#include "../split_keyboard_router.hpp"
 +#include "../split_fx_routing.hpp"
@@ -3098,9 +3116,9 @@ index 0000000..f6d52d6
 +    if (!shift_held() && split_picking && split_pick_key != split_no_pick &&
 +        split_picker == SplitPicker::effects) {
 +        split_held_control |= bit;
-+        if (key == extensions::keys::plus && split_catalog_base < 24) split_catalog_base += 12;
++        if (key == extensions::keys::plus && split_catalog_base < 36) split_catalog_base += 12;
 +        if (key == extensions::keys::minus && split_catalog_base > 0) split_catalog_base -= 12;
-+        const char* const ranges[] = {"FX 1-24", "FX 13-36", "FX 25-48"};
++        const char* const ranges[] = {"FX 1-24", "FX 13-36", "FX 25-48", "FX 37-49"};
 +        split_popup(ranges[split_catalog_base / 12]);
 +        return true;
 +    }
@@ -3152,10 +3170,16 @@ index 0000000..f6d52d6
 +    return true;
 +}
 +
-+// Use the Arranger's Shift +/- handler on its registered controller.
-+// Its stock scene selection applies the usual bounds and scheduling.
++// Physical F-to-E keys. Black keys select scenes 1–10, white keys 11–24.
++constexpr u8 split_scene_numbers[] = {
++    11, 1, 12, 2, 13, 3, 14, 15, 4, 16, 5, 17,
++    18, 6, 19, 7, 20, 8, 21, 22, 9, 23, 10, 24,
++};
++
++// Both shortcuts use the Arranger's own scene scheduling. Keep each
++// consumed key until release, even if AUX goes up or another page opens.
 +bool split_scene_control(const u32* event, void (*forward)(const u32*)) {
-+    constexpr u32 aux_key = 3;
++    constexpr u32 aux_key = 3, first_piano = 26;
 +    static u32 deferred[4];
 +    static bool pending, used;
 +    static u32 scene_keys;
@@ -3176,8 +3200,11 @@ index 0000000..f6d52d6
 +        used = false;
 +        return true;
 +    }
-+    if (key == extensions::keys::minus || key == extensions::keys::plus) {
-+        const u32 bit = 1u << (key - extensions::keys::minus);
++    const u32 position = key - first_piano;
++    const bool direct = position < split_keyboard::key_count;
++    const bool step = key == extensions::keys::minus || key == extensions::keys::plus;
++    if (direct || step) {
++        const u32 bit = 1u << (direct ? position : split_keyboard::key_count + key - extensions::keys::minus);
 +        if (scene_keys & bit) {
 +            if (!pressed) scene_keys &= ~bit;
 +            return true;
@@ -3188,13 +3215,21 @@ index 0000000..f6d52d6
 +                used = true;
 +                scene_keys |= bit;
 +                split_release_all();
-+                stock<u32(u32, const u32*)>(0x8c096460)(arranger, event);
++                const u32 scene = direct ? split_scene_numbers[position] : 0;
++                if (direct) stock<void(u32, u32)>(0x8c095cde)(arranger, scene - 1);
++                else stock<u32(u32, const u32*)>(0x8c096460)(arranger, event);
 +                const u32 project = word(kProject);
-+                if (project) {
++                if (direct || project) {
 +                    char message[16];
-+                    split_append(split_append(message, "scene "), byte(project + 6) + 1);
++                    split_append(split_append(message, "scene "), direct ? scene : byte(project + 6) + 1);
 +                    split_popup(message);
 +                }
++                return true;
++            }
++            if (direct) {
++                used = true;
++                scene_keys |= bit;
++                split_popup("Scenes unavailable");
 +                return true;
 +            }
 +        }
@@ -3257,7 +3292,8 @@ index 0000000..f6d52d6
 +            return true;
 +        }
 +        split_pick_key = position;
-+        split_catalog_base = b.pitch < split_keyboard::punch_first_pitch ? 24 : 0;
++        split_catalog_base = b.pitch == split_keyboard::perf::omni_sweep ? 36 :
++            b.pitch < split_keyboard::punch_first_pitch ? 24 : 0;
 +        split_router.play(pitch, b, velocity, split_host);
 +        return true;
 +    }
@@ -3265,6 +3301,10 @@ index 0000000..f6d52d6
 +    const u32 layout = split_layouts.current;
 +    auto& custom = split_routes.custom[layout][slot];
 +    const u32 effect = split_catalog_base + position;
++    if (effect >= 24 + split_keyboard::perf::effect_count) {
++        split_router.claim(pitch);
++        return true;
++    }
 +    const u32 next_custom = effect >= 24 ? effect - 23 : 0;
 +    if (custom != next_custom) {
 +        custom = static_cast<u8>(next_custom);
@@ -3291,7 +3331,7 @@ index 0000000..f6d52d6
 +            "Drum volume", "Drum LP", "Snare roll", "Drum HP", "Pump", "Kill",
 +            "Accent", "Ratchet", "Squash", "Note echo", "Clip", "Gain",
 +            "Tonal volume", "Tonal LP", "Gate", "Tonal HP", "Master sweep", "Octave",
-+            "Wah", "FX I throw", "FX II throw", "Step loop", "Stereo bounce", "Filter throw",
++            "Wah", "FX I throw", "FX II throw", "Step loop", "Stereo bounce", "Filter throw", "Omni sweep",
 +        };
 +        out = split_append(out, names[custom - 1]);
 +    } else out = split_append(out, effect + 1);
@@ -3560,7 +3600,7 @@ index 0000000..f6d52d6
 +    }
 +    if (split_picking && split_picker == SplitPicker::targets && split_pick_key != split_no_pick) {
 +        const Binding binding = split_router.key(split_pick_key);
-+        const u16 mask = split_routes.targets[split_layouts.current][split_fx_slot(split_pick_key)];
++        const u16 mask = split_keyboard::perf::routed_targets(binding.pitch, binding.targets);
 +        split_append(text[split_text_target_title], split_global_effect(binding) ? "MASTER FX" : "Targets, Keys 1 to 8");
 +        char* targets = text[split_text_target_values];
 +        if (mask == split_keyboard::native_targets) split_append(targets, "default");
@@ -3584,7 +3624,8 @@ index 0000000..f6d52d6
 +            split_append(out, ": choose fx");
 +            split_append(text[split_text_routing_hint], "M2 Track Routing");
 +            char* range = split_append(text[split_text_pick_layout], split_catalog_base + 1);
-+            split_append(split_append(range, "-"), split_catalog_base + 24);
++            const u32 end = split_catalog_base == 36 ? 24 + split_keyboard::perf::effect_count : split_catalog_base + 24;
++            split_append(split_append(range, "-"), end);
 +        }
 +    } else if (split_router.active()) {
 +        split_append(out, split_extended ? "fx+tape 19/5" : "fx+tape");
@@ -3873,16 +3914,23 @@ index e7261a2..e244b9c 100644
  const u32 kSelectedTrack = 0x840a0534;     // byte: the GUI's selected track
 diff --git a/sdk/platform/split_fx_routing.hpp b/sdk/platform/split_fx_routing.hpp
 new file mode 100644
-index 0000000..4de05e8
+index 0000000..b4e36ec
 --- /dev/null
 +++ b/sdk/platform/split_fx_routing.hpp
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,108 @@
 +#pragma once
 +#include <opxy/split_keyboard.hpp>
 +
 +namespace opxy { namespace split_keyboard { namespace perf {
 +
-+constexpr u32 track_count = 8, effect_count = 24;
++constexpr u32 track_count = 8, effect_count = 25;
++constexpr u8 stereo_bounce = 22, omni_sweep = 24;
++constexpr bool needs_explicit_targets(u8 effect) {
++    return effect == stereo_bounce || effect == omni_sweep;
++}
++constexpr u16 routed_targets(u8 effect, u16 targets) {
++    return targets == native_targets && needs_explicit_targets(effect) ? 0 : targets;
++}
 +enum Role : u8 { auto_role, drums_role, tonal_role };
 +
 +class Active {
@@ -3940,6 +3988,10 @@ index 0000000..4de05e8
 +
 +    u32 custom(u32 track) const { return custom_[track]; }
 +    u16 stock(u32 track) const { return stock_[track]; }
++    bool holds(u8 effect) const {
++        for (const auto& key : keys_) if (key.phase == held && key.effect == effect) return true;
++        return false;
++    }
 +    bool has_stock() const { return any_stock_; }
 +
 +private:
@@ -4174,16 +4226,33 @@ index 214e286..18c9f5e 100644
      if (address>=0x840a36e0 && address<0x840a3760) return reinterpret_cast<Address>(ratios)+(address-0x840a36e0);
 diff --git a/tests/fixtures/split_fx_routing.cpp b/tests/fixtures/split_fx_routing.cpp
 new file mode 100644
-index 0000000..ff4fa00
+index 0000000..f6f2527
 --- /dev/null
 +++ b/tests/fixtures/split_fx_routing.cpp
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,39 @@
 +#include "../../sdk/platform/split_fx_routing.hpp"
 +#include <cassert>
 +
 +int main() {
 +    using namespace opxy::split_keyboard;
 +    perf::Active effects;
++    const auto bounce = perf::stereo_bounce;
++    const auto sweep = perf::omni_sweep;
++    assert(perf::routed_targets(bounce, native_targets) == 0);
++    assert(perf::routed_targets(sweep, native_targets) == 0);
++    assert(perf::routed_targets(21, native_targets) == native_targets);
++    const opxy::u8 target = 1u << 1;
++    assert(effects.start(bounce, native_targets, perf::routed_targets(bounce, native_targets), 0));
++    assert(effects.start(bounce, target, perf::routed_targets(bounce, target), 0));
++    assert(effects.start(sweep, target, perf::routed_targets(sweep, target), 0));
++    assert(effects.holds(sweep));
++    for (opxy::u32 track = 0; track < perf::track_count; ++track)
++        assert(effects.custom(track) == (track == 1 ? (1u << bounce) | (1u << sweep) : 0));
++    effects.end(sweep, target, 0);
++    assert(!effects.holds(sweep));
++    effects.end(bounce, target, 0);
++    assert(effects.custom(1) == 0);
++    effects.clear();
 +    assert(effects.start(21, 1u << 2, 1u << 2, 0));
 +    assert(effects.start(21, 1u << 4, 1u << 4, 0));
 +    assert(effects.start(113, 1u << 1, 1u << 1, 0));
@@ -4355,10 +4424,10 @@ index 0000000..6f00717
 +}
 diff --git a/tests/fixtures/split_keyboard_stock.cpp b/tests/fixtures/split_keyboard_stock.cpp
 new file mode 100644
-index 0000000..c2453f0
+index 0000000..db22d27
 --- /dev/null
 +++ b/tests/fixtures/split_keyboard_stock.cpp
-@@ -0,0 +1,578 @@
+@@ -0,0 +1,618 @@
 +#include <opxy/extension.hpp>
 +#include <opxy/types.hpp>
 +#include <cstdio>
@@ -4451,9 +4520,27 @@ index 0000000..c2453f0
 +}
 +std::string last_popup;
 +void popup(const char* text, u32, u32, u32) { ++popups; last_popup = text; }
++u32 arranger_lookup(u32 id) { return id == 40 ? 0x90000 : 0; }
++u32 arranger_shift(u32 object, const u32* event) {
++    require(object == 0x90000, "Wrong Arranger controller");
++    u32& scene = bytes[129];
++    if (event[0] == extensions::keys::plus) ++scene;
++    else --scene;
++    return 1;
++}
++unsigned scene_jumps, forwarded;
++void count_forwarded(const u32*) { ++forwarded; }
++void arranger_scene(u32 object, u32 scene) {
++    require(object == 0x90000, "Direct scene got the wrong Arranger controller");
++    bytes[129] = scene;
++    ++scene_jumps;
++}
 +u32 encoder_turn(u32, u32, u32);
 +void* function(u32 address) {
 +    switch (address) {
++        case 0x8c093da0: return reinterpret_cast<void*>(&arranger_lookup);
++        case 0x8c096460: return reinterpret_cast<void*>(&arranger_shift);
++        case 0x8c095cde: return reinterpret_cast<void*>(&arranger_scene);
 +        case 0x8c08fa0c: return reinterpret_cast<void*>(&encoder_turn);
 +        case 0x8d595738: return reinterpret_cast<void*>(&note_on);
 +        case 0x8d595420: return reinterpret_cast<void*>(&note_off);
@@ -4578,13 +4665,35 @@ index 0000000..c2453f0
 +    require(split_router.active() && last_popup == "fx+tape", "Split did not switch on");
 +    require(!split_control(plus_down) && !split_control(plus_up), "Unshifted plus (octave) was taken");
 +
++    const u32 jump_aux_down[] = {3, 1, 0, 0}, jump_aux_up[] = {3, 0, 0, 0};
++    words[0x90000] = 0x0803fdcc;
++    require(split_scene_control(jump_aux_down, count_forwarded), "AUX was not deferred");
++    const u32 scene_order[] = {
++        27, 29, 31, 34, 36, 39, 41, 43, 46, 48,
++        26, 28, 30, 32, 33, 35, 37, 38, 40, 42, 44, 45, 47, 49,
++    };
++    for (u32 scene = 0; scene < 24; ++scene) {
++        const u32 down[] = {scene_order[scene], 100, 0, 0};
++        const u32 up[] = {scene_order[scene], 0, 0, 0};
++        require(split_scene_control(down, count_forwarded) && bytes[129] == scene, "Wrong direct scene");
++        require(split_scene_control(down, count_forwarded) && scene_jumps == scene + 1, "Scene repeat rescheduled");
++        if (scene == 23)
++            require(split_scene_control(jump_aux_up, count_forwarded), "AUX release leaked");
++        require(split_scene_control(up, count_forwarded), "Scene key release leaked");
++    }
++    require(!forwarded && notes.empty() && last_popup == "scene 24", "Scene shortcut triggered an FX or stock AUX event");
++    require(split_scene_control(jump_aux_down, count_forwarded) &&
++            split_scene_control(jump_aux_up, count_forwarded) && forwarded == 2, "Plain AUX tap no longer reaches stock");
++
++    const unsigned popups_before_notes = popups;
++
 +    // Left half: Punch-in FX 1-12. Right half: Tape from its first 16th.
 +    require(split_press(tape_track, 53, 100, nullptr) && last_pitch() == 101, "First key is not Punch-in FX 1");
 +    require(split_press(tape_track, 65, 100, nullptr) && last_pitch() == 69 && notes.back().track == tape_track,
 +            "First Tape key is not the first 16th");
 +    require(split_release(53, nullptr) && split_release(65, nullptr) && notes.empty(), "Releases left notes");
 +    split_observe(punch_track, 101, 0xffffffffu, 0xffffffffu, 0, 1, 1, nullptr);
-+    require(popups == 1, "Diagnostics popups are still on");
++    require(popups == popups_before_notes, "Diagnostics popups are still on");
 +
 +    // Octave: stock steps Tape two octaves per press (effective 2 = one press
 +    // up). The Punch-in half stays; the Tape half moves one 24-pitch block.

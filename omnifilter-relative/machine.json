@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "sdk": "1.9",
+  "kind": "synth",
+  "description": "Relative filter and envelope controls for selected instrument tracks from aux track 12 (CV)"
+}
