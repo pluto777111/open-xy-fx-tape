@@ -6,6 +6,10 @@ the other half plays Tape, so you can scrub and punch effects with two hands at 
 > **Experimental.** This changes firmware. It has been run on one OP-XY on OS 1.2.1.
 > Keep a copy of your stock `os.ldr`, and use it at your own risk.
 
+## Integrated build update · December 15, 2026
+
+The integrated build retains the split keyboard and its **Shift + plus** toggle, **Shift + minus** layout and edit controls, per-key Tape locks and MIDI notes 53–76. It can also receive USB audio in the Tape buffer when the separate USB Tape send is enabled. The dry USB monitor can play while the Tape keys cut up the buffered audio. [USB Monitor and Tape send](https://github.com/pluto777111/opxy-tape-usb-monitor)
+
 ## What it does
 
 - **On/off:** on the Tape page, press **Shift + plus**. The mode stays on across
