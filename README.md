@@ -2,14 +2,24 @@
 
 Split the OP–XY's keyboard on the Tape page so one side plays Punch-in FX and the other plays Tape. Use both sides at once to scrub and punch effects with two hands.
 
-## Controls
+## Perform from Tape
 
-- On the Tape page, press **Shift + plus** to turn the split on or off. The mode stays on across pages, Stop and project changes.
-- Press **Shift + minus** to enter the layout picker. Click **encoder 3** to switch between **12 FX / 12 Tape** and **19 FX / 5 Tape**. Press a Tape key to select a layout, or press a Punch-in key and choose the FX it should play. Layouts are saved on the device.
-- Hold **Shift** and a **Tape key**, then turn a Tape control or an FX send to lock its value to that key. Hold the Tape key and press **Shift + minus** to clear its locks.
-- The octave keys move the Tape side. MIDI notes **53–76** on the Tape track's channel play the 24 mapped keys.
+- Press **Shift + plus** on Tape to toggle the split. Pick **12 FX / 12 Tape** or **19 FX / 5 Tape** with **encoder 3 click** in the layout picker.
+- **Shift + M1/M2** steps backward or forward through the 12 saved FX pages directly on Tape. An FX key or Tape key you already hold keeps playing its original assignment until release.
+- Outside the picker, **plus/minus** still shifts the Tape octave. **Shift + turn encoder 1** adjusts custom FX intensity when no Tape key is held. Tilt and pitch bend are available to effects that use them.
+- Hold **Shift** and a **Tape key**, then turn a Tape control or send to save a lock. Hold a Tape key and press **Shift + minus** to clear its locks. MIDI notes **53–76** on the Tape track follow the split.
 
-USB backing audio can be cut up with these controls when the USB Tape route is present in your build. [USB Monitor and Tape send](https://github.com/pluto777111/opxy-tape-usb-monitor)
+## Assign FX and choose target tracks
+
+1. Press **Shift + minus** to open the picker. Press an FX-side key to choose the slot you want to edit. Pressing a Tape-side key before choosing an FX slot selects an FX page.
+2. In **M1**, press **plus/minus** to move the catalogue one octave at a time. The displayed ranges are FX **1–24**, **13–36**, and **25–48**. Press a keyboard key to assign and audition the displayed effect. Slots 1–24 are stock, and slots 25–48 are custom.
+3. To edit targets, select the FX slot and press **M2**. The first eight chromatic keys, **F through C**, correspond to instrument tracks **1–8**. Tap those keys to turn their tracks on or off for the selected FX slot. The first press replaces the default group with that one track. **M4** restores the effect's default target. **M1** returns to effect selection.
+4. Press **M3** in the picker to edit track roles. The same eight keys cycle the corresponding track between **Auto**, **Drums**, and **Tonal**. Auto uses the firmware's engine classification. Roles are shared across performance pages.
+5. Press **Shift + minus** to leave the picker and save. Existing layouts and Tape locks are loaded in their original formats. Track targets and custom assignments are stored per slot and page.
+
+The custom catalogue includes **Step Loop, Stereo Bounce, and Filter Throw** in its last three slots. Master effects such as Clip, Gain, Squash, and Master Sweep act on the whole mix. The picker marks these as **master**. FX I/II Throws raise only the selected instrument tracks' send amounts. [Open-XY Punch-in FX draft](https://github.com/etcetc000/open-xy/pull/551)
+
+Stock calls are preserved for regular instrument Punch-in controls. The fx+tape keys are intended for live performance, and their custom assignments do not write events to the stock Punch-in sequencer. USB backing can be edited on the Tape side when the separate USB Tape route is present in your build. [USB Monitor and Tape Send](https://github.com/pluto777111/opxy-tape-usb-monitor)
 
 ## Build the standalone package
 
@@ -27,7 +37,7 @@ python3 sdk.py build --extension ../open-xy-fx-tape/extension/tape_punch_split -
 
 Use the Open-XY guide to install the entire generated `candidate/` folder and keep a copy of the stock image for recovery. The native build reproduced the firmware byte for byte from a fresh source compilation on Apple silicon. Device testing of this standalone package and Windows validation are pending. [Open-XY build and installation guide](https://github.com/etcetc000/open-xy/blob/234a769bc985f2af1344799e4b6874141d20b373/docs/build.md)
 
-The SDK patch contains the keyboard router, encoder hook, MIDI hooks, and display artwork. The extension selects the adapter with `"keyboard_split": true`. The previous patch remains available for earlier checkouts. [Earlier SDK patch](patch/open-xy-0.0.8-fx-tape.patch)
+The SDK patch contains the keyboard router, per-track Punch-in routing, encoder and MIDI hooks, and display artwork. The host fixtures cover octave browsing, role and target editing, switching pages while a key is held, and simultaneous Tape playback. Custom effects build on michinger’s second-bank draft. The extension selects the adapter with `"keyboard_split": true`. The previous patch remains available for earlier checkouts. [Earlier SDK patch](patch/open-xy-0.0.8-fx-tape.patch)
 
 ## License
 
